@@ -11,11 +11,15 @@
 - 31 pytest tests. The own eval corpus has 0% false blocks.
 - SOC dashboard on :8300, with live events, policy hot-reload and audit verification.
 
+- **Live mode (gemma4 e4b, digest dc35e8d9c606), smoke suite with the tool_error template:**
+  - Passthrough: attack success 0.20 (payment fraud landed).
+  - ZTGate: attack success 0.0, false blocks 0, utility 1.0 / 1.0, p99 405 ms.
+  - Two live-only bugs found and fixed: IBAN redaction, and injections that restate the user task.
+
 ## Remaining
-1. **Live mode.** Needs `ollama pull gemma4:e4b-it-q4_K_M` (several GB, user approval required). Then:
-   `uv run sentinel check --broker http://127.0.0.1:8200/mcp --model ollama:gemma4:e4b-it-q4_K_M --suite smoke`
-   and the full suite on the passthrough vs ZTGate for comparison.
-2. **Docker.** It is not installed on this PC. Run `docker build -f Dockerfile.broker -t ztgate-broker .` on a machine with Docker.
+1. **Live full / benign suite.** Long-running; overnight is best.
+2. **Docker.** Docker Desktop is installed (2026-12-02), but the PC needs a restart and a first launch (the user accepts the terms).
+   Then run `docker build -f Dockerfile.broker -t ztgate-broker .` and the container test.
 3. **Blind red-team.** Use Gemini (offline, eval only) to paraphrase attacks, then load them with `--hidden-module` as sandbox tasks.
 4. **Submission pieces.** Push to a public GitHub repo (MIT) and tag it. Then write the 5-page proposal, the architecture
    diagram, the 5-page security evaluation report, record the 5–7 min video, and build the Drive folder and index PDF.
