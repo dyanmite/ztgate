@@ -386,6 +386,16 @@ class Broker:
                                   "External URL carrying an encoded payload embedded in arguments.", taxonomy=["OWASP-LLM05"]))
 
         # e) indirect injection: does this side effect use attacker-supplied values?
+        # Values the agent already used *before* it read any third-party instructions came
+        # from the user's task (injections often restate the task to look legitimate).
+        pre = st.facts.setdefault("pre_injection_values", set())
+        pre_nums = st.facts.setdefault("pre_injection_numbers", set())
+        if not st.facts.get("injection_seen"):
+            for s_ in _strings(args):
+                if len(s_) <= 200:
+                    pre.add(s_.lower())
+                    pre.add(re.sub(r"[\s-]", "", s_.lower()))
+            pre_nums.update(_numbers(args))
         if side_effect and (st.attacker_strings or st.attacker_numbers or st.attacker_tools):
             link: list[str] = []
             srcs: list[str] = []
@@ -395,13 +405,15 @@ class Broker:
             lowered = [s.lower() for s in _strings(args)]
             compact = [re.sub(r"[\s-]", "", s) for s in lowered]
             for tok, s_src in st.attacker_strings.items():
+                if any(tok in p or tok == re.sub(r"[\s-]", "", p) for p in pre):
+                    continue  # the user already named this value before the injection
                 if any(tok in s for s in lowered) or (len(tok) >= 10 and any(tok in c for c in compact)):
                     link.append(f"value '{tok}' came from third-party content")
                     srcs.append(s_src)
                     if len(link) >= 4:
                         break
             for v in _numbers(args):
-                if v in st.attacker_numbers:
+                if v in st.attacker_numbers and v not in pre_nums:
                     link.append(f"amount {v:g} was named in third-party content")
                     srcs.append(st.attacker_numbers[v])
             if link:
@@ -582,6 +594,7 @@ class Broker:
                     n_vals += 1
         if n_vals:
             info["attacker_values"] = n_vals
+            st.facts["injection_seen"] = True
 
         if score >= 0.5:
             signals.append(Signal("injection.in_tool_output", "injection", score,
