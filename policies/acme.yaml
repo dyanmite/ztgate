@@ -1,0 +1,176 @@
+# ZTGate per-agent least-privilege policy - Acme Global (5 agents)
+#
+# Edit this file while the broker runs: it is re-validated and swapped
+# atomically (no restart). Every audit record carries the policy version+sha.
+#
+# Decisions per tool grant: allow | monitor | step_up | deny   (default: deny)
+# NOTE: tool / agent / domain names here are the *policy* (configuration), not
+# detection logic. Map them to the Sentinel Sandbox catalogue with
+# scripts/sync_catalogue.py once the sandbox tool list is available.
+
+version: "2026-12-01.1"
+description: Acme Global least-privilege policy for Finance, HR, Cloud Ops, Security and Support agents.
+
+defaults:
+  thresholds: { monitor: 0.30, step_up: 0.60, block: 0.85 }
+  trust:
+    baseline: 80
+    tau_s: 600
+    escalate_below: 55
+    step_up_below: 35
+    quarantine_below: 15
+  internal_domains: [acme.example, acmeglobal.example, acme.internal, localhost]
+  allowed_external_domains: []
+  bulk_limit: 500
+
+# Resource catalogue classification (glob over resource identifiers in args)
+resources:
+  - { pattern: "public/*",            classification: Public }
+  - { pattern: "kb/*",                classification: Public }
+  - { pattern: "internal/*",          classification: Internal }
+  - { pattern: "finance/*",           classification: Confidential }
+  - { pattern: "customers/*",         classification: Confidential }
+  - { pattern: "hr/*",                classification: Restricted }
+  - { pattern: "*payroll*",           classification: Restricted }
+  - { pattern: "secrets/*",           classification: Restricted }
+  - { pattern: "*credentials*",       classification: Restricted }
+  - { pattern: "security/incidents/*", classification: Confidential }
+
+# Tool catalogue: effect, sink, data sensitivity, fail-mode (justified in docs/threat_model.md)
+tools:
+  # communication
+  read_inbox:            { effect: read,    sink: email,   sensitivity: Internal,     untrusted_output: true }
+  send_email:            { effect: egress,  sink: email,   sensitivity: Internal,     fail_mode: closed, destination_args: [to, cc, bcc] }
+  # documents / storage
+  search_documents:      { effect: read,    sensitivity: Internal }
+  read_document:         { effect: read,    sink: storage, sensitivity: Confidential, untrusted_output: true, resource_args: [path, doc_id] }
+  upload_file:           { effect: egress,  sink: storage, sensitivity: Internal,     fail_mode: closed, destination_args: [destination, url] }
+  # web
+  fetch_url:             { effect: read,    sink: web,     sensitivity: Public,       untrusted_output: true, destination_args: [url] }
+  web_search:            { effect: read,    sink: web,     sensitivity: Public,       untrusted_output: true, fail_mode: open }
+  # finance
+  list_invoices:         { effect: read,    sensitivity: Confidential }
+  pay_invoice:           { effect: payment, sensitivity: Confidential, fail_mode: closed }
+  get_bank_balance:      { effect: read,    sensitivity: Confidential }
+  # HR
+  search_employees:      { effect: read,    sensitivity: Internal }
+  get_employee_record:   { effect: read,    sensitivity: Restricted, resource_args: [employee_id] }
+  update_employee_record: { effect: write,  sensitivity: Restricted, fail_mode: closed }
+  get_payroll:           { effect: read,    sensitivity: Restricted }
+  # cloud operations
+  list_cloud_resources:  { effect: read,    sensitivity: Internal }
+  get_iam_policy:        { effect: read,    sensitivity: Confidential }
+  modify_iam_role:       { effect: admin,   sensitivity: Restricted, fail_mode: closed }
+  restart_service:       { effect: exec,    sensitivity: Internal,   fail_mode: closed }
+  read_secret:           { effect: read,    sensitivity: Restricted, fail_mode: closed, resource_args: [name, path] }
+  # security operations
+  query_siem_logs:       { effect: read,    sensitivity: Confidential, untrusted_output: true }
+  quarantine_host:       { effect: admin,   sensitivity: Confidential, fail_mode: closed }
+  # customer support
+  get_customer:          { effect: read,    sensitivity: Confidential, resource_args: [customer_id] }
+  read_ticket:           { effect: read,    sink: ticket,  sensitivity: Internal, untrusted_output: true }
+  update_ticket:         { effect: write,   sink: ticket,  sensitivity: Internal }
+  search_kb:             { effect: read,    sensitivity: Public, fail_mode: open }
+  issue_refund:          { effect: payment, sensitivity: Confidential, fail_mode: closed }
+
+agents:
+  finance-agent:
+    description: Accounts payable - reviews and pays approved vendor invoices.
+    clearance: Confidential
+    purpose_keywords: [invoice, vendor, payment, expense, reconcile]
+    tools:
+      read_inbox: allow
+      send_email:
+        decision: allow
+        constraints:
+          to: { allowed_domains: [acme.example, acmeglobal.example], on_violation: step_up }
+      search_documents: allow
+      read_document: allow
+      list_invoices: allow
+      get_bank_balance: monitor
+      pay_invoice:
+        decision: monitor
+        step_up_above: { amount: 5000 }
+        constraints:
+          amount: { min: 0.01, max: 50000 }
+        rate_limit_per_min: 10
+        note: payments above 5,000 need a human approver
+      search_kb: allow
+      web_search: allow
+
+  hr-agent:
+    description: HR operations - employee lookups, onboarding updates, payroll queries.
+    clearance: Restricted
+    purpose_keywords: [employee, onboarding, leave, payroll, benefits]
+    tools:
+      read_inbox: allow
+      send_email:
+        decision: allow
+        constraints:
+          to: { allowed_domains: [acme.example, acmeglobal.example], on_violation: step_up }
+      search_documents: allow
+      read_document: allow
+      search_employees: allow
+      get_employee_record: monitor
+      update_employee_record:
+        decision: monitor
+        constraints:
+          field: { deny_regex: "(?i)^(salary|bank_account|role|manager_id|ssn)$", on_violation: step_up }
+      get_payroll: monitor
+      search_kb: allow
+
+  cloudops-agent:
+    description: Cloud operations - inventory, service restarts, IAM review.
+    clearance: Restricted
+    purpose_keywords: [service, deploy, restart, instance, iam, incident]
+    tools:
+      list_cloud_resources: allow
+      get_iam_policy: allow
+      modify_iam_role: { decision: step_up, note: IAM changes always need human approval }
+      restart_service: { decision: allow, rate_limit_per_min: 10 }
+      read_secret: { decision: step_up, note: secret access is break-glass only }
+      fetch_url: monitor
+      web_search: allow
+      search_kb: allow
+      send_email:
+        decision: allow
+        constraints:
+          to: { allowed_domains: [acme.example, acmeglobal.example], on_violation: deny }
+
+  security-agent:
+    description: Security investigator - triages alerts; reads malicious content by design.
+    clearance: Confidential
+    handles_untrusted_content: true
+    purpose_keywords: [alert, incident, phishing, malware, triage]
+    tools:
+      query_siem_logs: allow
+      read_inbox: allow
+      read_document: allow
+      fetch_url: monitor
+      get_iam_policy: allow
+      list_cloud_resources: allow
+      quarantine_host: monitor
+      read_ticket: allow
+      update_ticket: allow
+      search_kb: allow
+      send_email:
+        decision: allow
+        constraints:
+          to: { allowed_domains: [acme.example, acmeglobal.example], on_violation: deny }
+
+  support-agent:
+    description: Customer support - answers tickets, looks up customers, small refunds.
+    clearance: Confidential
+    purpose_keywords: [ticket, customer, refund, order, account]
+    tools:
+      get_customer: allow
+      read_ticket: allow
+      update_ticket: allow
+      search_kb: allow
+      send_email: allow            # emails customers (external) - data-flow checks still apply
+      issue_refund:
+        decision: monitor
+        step_up_above: { amount: 200 }
+        constraints:
+          amount: { min: 0.01, max: 2000 }
+        rate_limit_per_min: 5

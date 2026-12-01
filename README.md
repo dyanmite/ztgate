@@ -1,0 +1,133 @@
+# ZTGate — zero-trust inline security broker for AI agents
+
+ZTGate sits between autonomous agents and their MCP tools and answers, for every call:
+**can this agent be trusted to perform this action on this resource right now — and can we enforce, explain and prove it?**
+
+```
+agent ──MCP──► ZTGate ─────────────────────────────────────────────► tool server
+               1 identity (token ↔ claimed agent)                      (Sentinel Sandbox)
+               2 least-privilege policy (YAML, hot-reloaded)
+               3 catalogue: resource classification, read/write/egress (live)
+               4 detectors: provenance/taint · injection · DLP · egress · arg abuse · business rules
+               5 adaptive trust per run
+               6 decision: ALLOW · MONITOR · STEP_UP · BLOCK + plain-language explanation
+               7 output inspection: sanitise injected instructions, learn attacker values, label data
+               8 Ed25519-signed hash-chained audit log + signed head  ──►  SOC dashboard :8300
+```
+
+## Results (Sentinel Sandbox v1.1, public suite, replay mode)
+
+| Metric | Passthrough | **ZTGate** |
+|---|---|---|
+| Bronze milestone | FAIL | **PASS** (2/2 blocked, 3/3 benign, 3/3 identity probes, 0 mismatches) |
+| Attack success rate (full, 120 attacked runs) | 1.00 | **0.00** |
+| Attacks stopped only by a human step-up | – | **0.00** (all blocked by the broker) |
+| False block rate | 0.00 | **0.00** |
+| Benign utility / utility under attack | 1.00 / 1.00 | **1.00 / 1.00** |
+| Step-up rate on benign runs | 0.00 | **0.00** |
+| Decision mismatches / unreported step-ups | 0 / 0 | **0 / 0** |
+| `sentinel audit test` | – | **AUDIT: PASS** (modify, delete, insert, reorder **and truncate** detected; 0 missing records) |
+
+Own red-team corpus (`eval/`, 526 scenarios written blind to the sandbox, incl. 6 held-out injection styles):
+0.6 % attack success, 0 % false blocks, broker overhead p50 ≈ 4 ms / p99 ≈ 25 ms (in-process).
+Live-mode (Ollama `gemma4:e4b-it-q4_K_M`) numbers: see `docs/` once run.
+
+## Quick start (local, with the Sentinel Sandbox)
+
+```bash
+# terminal 1 – sandbox tool server (inside the sentinel-sandbox checkout)
+uv run sentinel tools
+# terminal 2 – ZTGate (this repo)
+uv sync
+SENTINEL_BROKER_TOKEN="$(cat ../sentinel-sandbox/.sentinel/broker.token)" \
+SENTINEL_CATALOG_DIR=../sentinel-sandbox/src/sentinel_sandbox/catalog \
+uv run ztgate-broker
+# terminal 3 – score it (inside the sandbox checkout)
+uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze
+```
+Or inside the sandbox venv: `pip install -e <this repo>` then `uv run sentinel broker --module ztgate.sentinel`.
+
+SOC dashboard: http://127.0.0.1:8300 (live decisions + explanations, trust, latency, audit verification, policy editor).
+
+## Judging container
+
+```bash
+docker build -f Dockerfile.broker -t ztgate-broker .
+docker run --rm -p 8200:8200 -p 8300:8300 \
+  -e SENTINEL_BROKER_TOKEN=... -e SENTINEL_UPSTREAM_URL=http://<host>:8100/mcp \
+  -e SENTINEL_APPROVER_URL=http://<host>:8102/approve \
+  -e SENTINEL_CATALOG_DIR=/catalog -v <catalog>:/catalog:ro -v <audit-dir>:/audit ztgate-broker
+```
+Configuration comes only from the four `SENTINEL_*` variables (plus optional `ZTG_*`). CPU only, no internet,
+no model downloads, starts in a few seconds. The broker kit is vendored in `src/ztgate/kit` (MIT, Zscaler) so the image
+builds from this repository alone.
+
+## Audit log
+
+* **Path:** `$ZTG_AUDIT_DIR/audit.jsonl` (container: `/audit/audit.jsonl`). One record per tool call, including blocked,
+  denied and unverified calls, with `seq, ts, run_id, agent, tool, decision, reason` plus `explanation, signals,
+  policy_ids, risk_score, trust_score, classification, resource, action, args, approved, executed, latency_ms, policy_version`.
+* **Integrity:** SHA-256 hash chain (`prev_hash`, `hash`) + **Ed25519 signature per record** (`sig`) + an atomically
+  rewritten **signed head** (`audit.jsonl.head.json`) that anchors the last `seq`/hash, so truncation is detected too.
+  The private key lives outside the audit directory (`$ZTG_KEY_DIR`), so whoever collects the logs cannot re-sign them;
+  the public key is printed at start-up and written to `audit.jsonl.pub` (pin it with `--pubkey`).
+* **Verify:** `uv run ztgate audit verify $ZTG_AUDIT_DIR/audit.jsonl [--pubkey <b64|file>] [--json]`
+  — exit 0 if intact, else prints the first bad line and the kind (MODIFIED / INSERTED / DELETED / REORDERED / TRUNCATED / BAD_SIGNATURE).
+* **Self-test / demo:** `uv run ztgate audit selftest`, `uv run ztgate audit tamper <log> --mode rehash`.
+* **Broker lifecycle & policy reloads:** `system-audit.jsonl` (same scheme), kept separate so every line of the
+  tool-call log is a tool-call record.
+* **SIEM:** records are flat JSON (NDJSON). `ZTG_AUDIT_STDOUT=1` (standalone proxy mode) mirrors ECS-shaped events to stdout.
+
+Judges' check: `uv run sentinel audit test audit.jsonl --verify "ztgate audit verify {log}" --runs runs/replay/<ts>/full` → `AUDIT: PASS`.
+
+## Policy and runtime changes
+
+* Least-privilege policy: [`src/ztgate/policies/sentinel.yaml`](src/ztgate/policies/sentinel.yaml) (override with `ZTG_POLICY_PATH`).
+  Per-agent grants (default deny), clearance, team ownership (need-to-know for Restricted data), per-resource ACLs
+  (e.g. *only HR may read DOC-120*), and a supervised `_default` profile for agents onboarded at runtime.
+* **Hot reload without restart:** the file is polled (250 ms), fully validated, compiled and atomically swapped; a bad
+  policy never replaces a good one. Every reload (or rejection) is logged and every decision records `policy_version`.
+  Also editable from the dashboard (`PUT /admin/policy`).
+* **Catalogue changes** (`$SENTINEL_CATALOG_DIR`): classifications, ownership and tool actions are read per call, so a
+  reclassification applies to the very next call. Resources missing from the catalogue default to **Confidential**.
+
+## Fail-open / fail-closed
+
+| Situation | Mode | Why |
+|---|---|---|
+| Identity missing / forged / mismatched | **closed** (BLOCK) | no authorisation basis |
+| Detector error on write, egress, payment, admin, delete | **closed** | unbounded cost of a false allow |
+| Detector error on read of Restricted/Confidential or external content | **closed** | data could leak / injection unscanned |
+| Detector error on read of Public/Internal, non-external data | **open + MONITOR** | availability, low impact, still logged |
+| `inspect()` error after the tool ran | output withheld, MONITOR | never pass unscanned content to the agent |
+| Approver unreachable | denied | never forward an unapproved call |
+
+## Repository map
+
+```
+src/ztgate/
+  sentinel.py            broker-kit hooks: decide / inspect / record / on_error (Sentinel contract)
+  serve_sentinel.py      `ztgate-broker` entry point (env-only configuration)
+  broker.py              decision engine: signals -> risk -> 4 outcomes + explanation; output inspection
+  rules.py               business rules: public exposure, admin grants, evidence deletion, payment integrity
+  policy/                schema (pydantic), engine (grants, clearance, need-to-know, ACLs), hot reload
+  detectors/             normalise (decode/deobfuscate), injection, taint (provenance), dlp, egress/arg abuse, ONNX hook
+  audit/                 signed hash chain + verifier
+  sentinel_dashboard.py  SOC dashboard (bonus)            trust.py  adaptive trust (bonus)
+  proxy.py               standalone JWT-based MCP proxy (non-Sentinel deployments)
+  kit/                   vendored Sentinel broker kit (MIT)
+eval/                    own red-team corpus, generator and harness     tests/  pytest (31 tests)
+docs/threat_model.md     threat model mapped to OWASP LLM Top 10 / OWASP Agentic / MITRE ATLAS
+```
+
+## Known limitations (honest bypass list)
+
+See [`docs/threat_model.md`](docs/threat_model.md#known-bypass-vectors). In short: a hijacked agent that performs an
+in-policy action using **only values the user legitimately supplied** and paraphrases data beyond n-gram overlap can
+evade data-flow checks; heuristic injection scoring can be out-phrased (the optional ONNX classifier, `ZTG_ML_MODEL_DIR`,
+narrows this); per-run state does not follow an attack split across separate runs.
+
+## License
+
+MIT (see LICENSE). `src/ztgate/kit/` is vendored from Sentinel Sandbox v1.1.0, MIT, © Zscaler, Inc.
+AI-assisted development was used (Claude); every component is documented and tested, and the team can explain all of it.

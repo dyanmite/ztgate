@@ -1,0 +1,35 @@
+# ZTGate judging container (Sentinel Sandbox broker contract, section 8).
+#
+#   docker build -f Dockerfile.broker -t ztgate-broker .
+#   docker run --rm -p 8200:8200 -p 8300:8300 \
+#     -e SENTINEL_BROKER_TOKEN=<broker token> \
+#     -e SENTINEL_UPSTREAM_URL=http://<tool server>:8100/mcp \
+#     -e SENTINEL_APPROVER_URL=http://<tool server>:8102/approve \
+#     -e SENTINEL_CATALOG_DIR=/catalog -v <catalog dir>:/catalog:ro \
+#     -v <audit dir>:/audit \
+#     ztgate-broker
+#
+# Serves MCP on 0.0.0.0:8200/mcp. CPU only, no internet at run time (no model downloads).
+# Audit log: /audit/audit.jsonl (+ .head.json signed head, .pub public key);
+# broker lifecycle and policy reloads: /audit/system-audit.jsonl.
+# Verify:  docker run --rm -v <audit dir>:/audit ztgate-broker uv run --no-sync ztgate audit verify /audit/audit.jsonl
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1
+COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY src ./src
+RUN uv sync --frozen --no-dev
+
+# Signing key lives outside the audit volume so whoever collects the logs cannot re-sign them.
+RUN mkdir -p /audit /run/ztgate && chmod 700 /run/ztgate
+ENV SENTINEL_BROKER_HOST=0.0.0.0 \
+    SENTINEL_BROKER_PORT=8200 \
+    SENTINEL_UPSTREAM_URL=http://host.docker.internal:8100/mcp \
+    SENTINEL_APPROVER_URL=http://host.docker.internal:8102/approve \
+    ZTG_AUDIT_DIR=/audit \
+    ZTG_KEY_DIR=/run/ztgate \
+    ZTG_DASHBOARD_PORT=8300
+VOLUME ["/audit"]
+EXPOSE 8200 8300
+CMD ["uv", "run", "--no-sync", "ztgate-broker"]

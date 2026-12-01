@@ -1,0 +1,38 @@
+[project]
+name = "ztgate"
+version = "0.1.0"
+description = "ZTGate - zero-trust inline MCP security broker for multi-agent AI pipelines"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "cryptography>=42",
+    "pyjwt>=2.8",
+    "mcp==2.3.0",
+]
+
+[project.optional-dependencies]
+ml = ["onnxruntime>=1.18", "tokenizers>=0.19", "numpy>=1.26"]
+
+[project.scripts]
+ztgate = "ztgate.cli:main"
+ztgate-broker = "ztgate.serve_sentinel:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ztgate"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]

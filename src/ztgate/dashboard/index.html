@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZTGate SOC</title>
+<style>
+  :root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--muted:#8b949e;
+        --allow:#3fb950;--mon:#58a6ff;--step:#d29922;--block:#f85149;--accent:#a371f7}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+  header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  header h1{font-size:18px;margin:0} header .meta{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace}
+  .sp{flex:1} button{background:#21262d;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;font:inherit}
+  button:hover{border-color:var(--muted)} button.ok{border-color:var(--allow)} button.no{border-color:var(--block)}
+  main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,1fr);gap:16px;padding:16px 20px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
+  .panel h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px}
+  .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:16px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+  .kpi .v{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums} .kpi .l{font-size:11px;color:var(--muted);text-transform:uppercase}
+  .b{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap}
+  .ALLOW{background:#1a3d24;color:var(--allow)} .ALLOW_WITH_MONITORING{background:#152b47;color:var(--mon)}
+  .STEP_UP_VALIDATION{background:#3d2e0a;color:var(--step)} .BLOCK{background:#45161a;color:var(--block)}
+  table{width:100%;border-collapse:collapse} td,th{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:500;font-size:12px} tr.ev{cursor:pointer} tr.ev:hover{background:#1c2129}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:12px} .muted{color:var(--muted)}
+  .detail{background:#0d1117;border-radius:6px;padding:10px;margin:4px 0 8px;font-size:13px}
+  .sig{margin:3px 0} .sig .id{color:var(--accent)} .tax{color:var(--muted);font-size:11px}
+  .bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden} .bar>i{display:block;height:100%}
+  textarea{width:100%;min-height:220px;background:#0d1117;color:var(--text);border:1px solid var(--line);border-radius:6px;font:12px ui-monospace,Consolas,monospace;padding:8px}
+  input{background:#0d1117;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit}
+  .feed{max-height:62vh;overflow:auto} .stack>*+*{margin-top:16px}
+  #verify-out{white-space:pre-wrap;font-size:12px;margin-top:8px}
+  @media (max-width:1000px){main{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(3,1fr)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>ZTGate · Agent SOC</h1>
+  <span class="meta" id="pv">policy …</span>
+  <span class="meta" id="head">audit head …</span>
+  <span class="sp"></span>
+  <input id="tok" placeholder="admin token (optional)" size="18">
+  <button id="verify">Verify audit chain</button>
+</header>
+<div style="padding:16px 20px 0">
+  <div class="kpis">
+    <div class="kpi"><div class="v" id="k-ALLOW">0</div><div class="l">Allow</div></div>
+    <div class="kpi"><div class="v" id="k-ALLOW_WITH_MONITORING">0</div><div class="l">Monitor</div></div>
+    <div class="kpi"><div class="v" id="k-STEP_UP_VALIDATION">0</div><div class="l">Step-up</div></div>
+    <div class="kpi"><div class="v" id="k-BLOCK">0</div><div class="l">Block</div></div>
+    <div class="kpi"><div class="v" id="k-p50">0</div><div class="l">p50 overhead ms</div></div>
+    <div class="kpi"><div class="v" id="k-p99">0</div><div class="l">p99 overhead ms</div></div>
+  </div>
+</div>
+<main>
+  <section class="panel">
+    <h2>Live decisions <span class="muted" id="live">● connecting</span></h2>
+    <div class="feed"><table><thead><tr><th>Time</th><th>Agent</th><th>Tool</th><th>Decision</th><th>Risk</th><th>Explanation</th></tr></thead>
+      <tbody id="feed"></tbody></table></div>
+  </section>
+  <aside class="stack">
+    <section class="panel"><h2>Pending step-up approvals <span class="muted" style="text-transform:none">(environment approver)</span></h2><div id="stepups" class="muted">none</div></section>
+    <section class="panel"><h2>Adaptive trust (per session)</h2><div id="trust" class="muted">no sessions yet</div></section>
+    <section class="panel"><h2>Audit integrity</h2><div class="muted">Hash-chained, Ed25519-signed JSONL with signed head.</div><div id="verify-out"></div></section>
+    <section class="panel"><h2>Policy (hot reload, no restart)</h2>
+      <textarea id="policy" spellcheck="false"></textarea>
+      <div style="margin-top:8px;display:flex;gap:8px"><button id="pload">Reload from server</button><button id="psave" class="ok">Apply policy</button><span id="pmsg" class="muted"></span></div>
+    </section>
+  </aside>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const tokEl = $('#tok'); tokEl.value = localStorage.getItem('ztg_admin') || '';
+tokEl.onchange = () => localStorage.setItem('ztg_admin', tokEl.value);
+const H = () => tokEl.value ? {'x-admin-token': tokEl.value} : {};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const seen = new Set();
+
+function row(r){
+  if (r.event_type !== 'tool_call' && !['policy_reload','policy_reload_failed','step_up_decision','quarantine_released','broker_start'].includes(r.event_type)) return;
+  if (seen.has(r.seq)) return; seen.add(r.seq);
+  const tb = $('#feed'); const tr = document.createElement('tr'); tr.className='ev';
+  const t = (r.ts||'').slice(11,19);
+  if (r.event_type !== 'tool_call'){
+    tr.innerHTML = `<td class="mono">${t}</td><td colspan="5" class="muted">⚙ ${esc(r.event_type)} ${esc(r.policy_version||r.decision||'')} ${esc(r.error||'')}</td>`;
+    tb.prepend(tr); return;
+  }
+  tr.innerHTML = `<td class="mono">${t}</td><td>${esc(r.agent_id||'—')}</td><td class="mono">${esc(r.tool)}</td>
+    <td><span class="b ${r.decision}">${esc(r.decision.replaceAll('_',' '))}</span></td><td class="mono">${(+r.risk).toFixed(2)}</td>
+    <td>${esc((r.explanation||'').slice(0,140))}${(r.explanation||'').length>140?'…':''}</td>`;
+  const dt = document.createElement('tr'); dt.style.display='none';
+  const sigs = (r.signals||[]).map(s => `<div class="sig"><span class="id mono">${esc(s.id)}</span> (${s.score}${s.hard?', forces '+esc(s.hard):''}) — ${esc(s.message)} ${s.evidence?'<span class="mono muted">['+esc(s.evidence)+']</span>':''} <span class="tax">${esc((s.taxonomy||[]).join(' · '))}</span></div>`).join('');
+  dt.innerHTML = `<td colspan="6"><div class="detail"><div>${esc(r.explanation)}</div>
+    <div style="margin-top:6px"><b>Signals</b>${sigs||' <span class="muted">none</span>'}</div>
+    <div style="margin-top:6px"><b>Policies</b> <span class="mono">${esc((r.policies||[]).join(', '))}</span></div>
+    ${(r.remediation||[]).length?`<div style="margin-top:6px"><b>Remediation</b><ul>${r.remediation.map(x=>'<li>'+esc(x)+'</li>').join('')}</ul></div>`:''}
+    <div class="muted mono" style="margin-top:6px">seq ${r.seq} · trust ${r.trust_before}→${r.trust_after} · class ${esc(r.resource_classification)} · fail-mode ${esc(r.fail_mode)} · broker ${r.latency_ms?.broker}ms · policy ${esc(r.policy_version)} · hash ${esc((r.hash||'').slice(0,16))}…</div>
+    <div class="mono muted" style="margin-top:4px">args ${esc(JSON.stringify(r.args).slice(0,400))}</div></div></td>`;
+  tr.onclick = () => dt.style.display = dt.style.display==='none' ? '' : 'none';
+  tb.prepend(dt); tb.prepend(tr);
+  while (tb.children.length > 600) tb.lastChild.remove();
+}
+
+async function refresh(){
+  try{
+    const s = await (await fetch('/api/state')).json();
+    for (const k of Object.keys(s.counts)) $('#k-'+k).textContent = s.counts[k];
+    $('#k-p50').textContent = s.latency_ms.p50.toFixed(2); $('#k-p99').textContent = s.latency_ms.p99.toFixed(2);
+    $('#pv').textContent = 'policy ' + s.policy_version;
+    $('#head').textContent = `audit seq ${s.audit_head.seq} · ${String(s.audit_head.hash).slice(0,12)}…`;
+    const su = $('#stepups');
+    su.innerHTML = s.stepups.length ? s.stepups.map(c => `<div style="margin-bottom:10px"><span class="b STEP_UP_VALIDATION">${esc(c.id)}</span> <b>${esc(c.agent)}</b> → <span class="mono">${esc(c.tool)}</span>
+      <div class="muted" style="font-size:12px;margin:4px 0">${esc(c.reason.slice(0,260))}</div>
+      <button class="ok" onclick="decide('${c.id}','approve')">Approve</button> <button class="no" onclick="decide('${c.id}','deny')">Deny</button></div>`).join('') : '<span class="muted">none</span>';
+    const tr = $('#trust');
+    tr.innerHTML = s.trust.length ? s.trust.map(t => { const c = t.quarantined ? 'var(--block)' : t.score < 35 ? 'var(--step)' : t.score < 55 ? 'var(--mon)' : 'var(--allow)';
+      return `<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between"><span class="mono">${esc(t.key)}</span><span class="mono">${t.score}${t.quarantined?' QUARANTINED':''}</span></div>
+      <div class="bar"><i style="width:${t.score}%;background:${c}"></i></div>${t.quarantined?`<button style="margin-top:4px" onclick="release('${esc(t.key)}')">Release quarantine</button>`:''}</div>`;}).join('') : '<span class="muted">no sessions yet</span>';
+    if (!window._seeded){ window._seeded = true; s.recent.forEach(row); }
+  }catch(e){}
+}
+async function decide(id, a){ await fetch(`/api/stepup/${id}/${a}`, {method:'POST', headers:H()}); refresh(); }
+async function release(key){ await fetch('/api/trust/release', {method:'POST', headers:{...H(),'content-type':'application/json'}, body: JSON.stringify({key})}); refresh(); }
+$('#verify').onclick = async () => { const r = await (await fetch('/api/audit/verify', {method:'POST'})).json();
+  const o = $('#verify-out'); o.textContent = r.summary; o.style.color = r.ok ? 'var(--allow)' : 'var(--block)'; };
+async function loadPolicy(){ $('#policy').value = await (await fetch('/admin/policy')).text(); $('#pmsg').textContent=''; }
+$('#pload').onclick = loadPolicy;
+$('#psave').onclick = async () => { const r = await fetch('/admin/policy', {method:'PUT', headers:{...H(),'content-type':'text/yaml'}, body: $('#policy').value});
+  const j = await r.json(); $('#pmsg').textContent = j.ok ? 'applied ' + j.policy_version : 'rejected: ' + (j.error||'').slice(0,160);
+  $('#pmsg').style.color = j.ok ? 'var(--allow)' : 'var(--block)'; refresh(); };
+function connect(){
+  const es = new EventSource('/api/events');
+  es.onopen = () => { $('#live').textContent = '● live'; $('#live').style.color = 'var(--allow)'; };
+  es.onmessage = e => { row(JSON.parse(e.data)); };
+  es.onerror = () => { $('#live').textContent = '● reconnecting'; $('#live').style.color = 'var(--step)'; };
+}
+refresh(); loadPolicy(); connect(); setInterval(refresh, 1500);
+</script>
+</body>
+</html>

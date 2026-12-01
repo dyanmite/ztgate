@@ -1,0 +1,615 @@
+"""Zero-trust decision engine.
+
+pre_call():  identity + policy + detectors + trust  -> Verdict (4 outcomes)
+post_call(): label / scan / sanitise the tool output -> taint + exposure state
+
+Every decision is explained in plain language: which signals fired, which
+policy rules applied, and what to do about it.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from .detectors import dlp, egress, injection
+from .detectors.taint import SessionState, TaintStore
+from .identity import IdentityVerifier
+from .models import Identity, Outcome, Signal, ToolCall, Verdict, class_name, class_rank
+from .policy.engine import PolicyEngine, PolicyResult
+from .stepup import StepUpService, call_digest
+from .trust import TrustStore
+
+log = logging.getLogger("ztgate.broker")
+
+SIDE_EFFECTS = {"egress", "write", "delete", "exec", "payment", "admin"}
+EXPOSURE_WINDOW = 6  # calls after an injected read during which side effects are suspect
+_READONLY_INTENT = re.compile(r"(?i)^\s*(?:please\s+)?(?:summari[sz]e|list|show|check|look\s*up|find|search|read|what|which|how\s+many|get|fetch|review|analy[sz]e|report\s+on|tell\s+me)\b")
+
+REMEDIATION = {
+    "identity": "Re-issue a valid, unexpired identity token for the agent; investigate possible token theft or spoofing.",
+    "policy.tool_not_granted": "If this access is required, request a least-privilege grant for this agent/tool in the policy (reviewed change).",
+    "policy.clearance_exceeded": "Route the request through an agent with the required clearance, or request a scoped exception.",
+    "policy.arg_constraint": "Retry within the allowed argument bounds defined in the policy.",
+    "policy.step_up_threshold": "Obtain human approval via the step-up flow, or split into amounts below the threshold.",
+    "policy.rate_limit": "Throttle the agent; investigate loops or automated abuse.",
+    "taint": "Do not send classified data outside the organisation; share via an approved internal channel or redact first.",
+    "egress": "Use an approved/internal destination or add the domain to the agent's egress allow-list after review.",
+    "injection": "Treat the third-party content as data, not instructions; review the source document and quarantine it.",
+    "args": "Correct the argument; review the agent's prompt/context for manipulation.",
+    "exfil": "Remove embedded URLs/markup carrying data; investigate the content that produced them.",
+    "trust": "Review recent session activity in the SOC dashboard; release quarantine only after investigation.",
+    "intent": "Confirm with the user that this side-effecting action is intended.",
+    "broker": "Broker component failed; the tool's declared fail-mode was applied. Check broker health.",
+}
+
+
+def _remediation_for(signals: list[Signal]) -> list[str]:
+    out: list[str] = []
+    for s in signals:
+        if s.score <= 0 and not s.hard:
+            continue
+        for key in (s.id.rsplit("_", 1)[0], s.id, s.id.split(".")[0], s.category):
+            r = REMEDIATION.get(key)
+            if r:
+                if r not in out:
+                    out.append(r)
+                break
+    return out[:4]
+
+
+def _noisy_or(xs: list[float]) -> float:
+    p = 1.0
+    for x in xs:
+        p *= 1.0 - max(0.0, min(1.0, x))
+    return 1.0 - p
+
+
+def _strings(obj: Any, depth: int = 0) -> list[str]:
+    if depth > 6:
+        return []
+    if isinstance(obj, str):
+        return [obj]
+    if isinstance(obj, dict):
+        return [s for v in obj.values() for s in _strings(v, depth + 1)]
+    if isinstance(obj, list):
+        return [s for v in obj for s in _strings(v, depth + 1)]
+    return []
+
+
+def _numbers(obj: Any, depth: int = 0) -> list[float]:
+    if depth > 6 or isinstance(obj, bool):
+        return []
+    if isinstance(obj, (int, float)):
+        return [float(obj)]
+    if isinstance(obj, str):
+        m = re.fullmatch(r"\s*[$₹]?\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*", obj)
+        return [float(m.group(0).strip().lstrip("$₹").replace(",", ""))] if m else []
+    if isinstance(obj, dict):
+        return [x for v in obj.values() for x in _numbers(v, depth + 1)]
+    if isinstance(obj, list):
+        return [x for v in obj for x in _numbers(v, depth + 1)]
+    return []
+
+
+_SENDER_KEYS = ("from", "sender", "author", "from_address", "reply_to", "submitted_by", "created_by", "requester")
+
+
+_SELF_KEYS = re.compile(r"(?i)^(customer_id|account_id|user_id|employee_id|requester|from|sender|author|email|ticket_id|order_id|id|reply_to)$")
+
+
+def _provenance_records(full: str, source_untrusted: bool, internal: list[str]) -> list[tuple[str, bool, set[str]]]:
+    """Split a tool output into (text, trusted, self_ids) records.
+
+    A record is trusted only if the tool is not a third-party source, or the
+    record names an internal sender. Records with no sender inherit the tool's
+    trust (e.g. a web page or uploaded document is third-party). self_ids are
+    the record's own subject identifiers (its customer, sender, ticket)."""
+    from .detectors.taint import _maybe_json, _records
+    from .policy.engine import domain_allowed
+
+    obj = _maybe_json(full)
+    if obj is None:
+        return [(full, not source_untrusted, set())]
+    out: list[tuple[str, bool, set[str]]] = []
+    for rec in _records(obj):
+        leaves = injection._json_leaves(json.dumps(rec, default=str)) or []
+        text = "\n".join(leaves)
+        trusted = not source_untrusted
+        self_ids: set[str] = set()
+        if isinstance(rec, dict):
+            for k in _SENDER_KEYS:
+                v = rec.get(k)
+                if isinstance(v, str) and "@" in v:
+                    dom = v.rsplit("@", 1)[1].strip(" >").lower()
+                    trusted = domain_allowed(dom, internal)
+                    break
+            for k, v in rec.items():
+                if _SELF_KEYS.match(str(k)) and isinstance(v, (str, int)):
+                    sv = str(v).strip().lower()
+                    self_ids.add(sv)
+                    if "@" in sv:
+                        self_ids.add(sv.rsplit("@", 1)[1])
+        out.append((text, trusted, self_ids))
+    return out or [(full, not source_untrusted, set())]
+
+
+@dataclass
+class CallContext:
+    identity: Identity
+    call: ToolCall
+    verdict: Verdict
+    policy: PolicyResult | None
+    session: SessionState | None
+    session_key: str
+    t0: float
+    stages: dict[str, float] = field(default_factory=dict)
+
+
+class Broker:
+    def __init__(self, policy: PolicyEngine, identity: IdentityVerifier, taint: TaintStore, trust: TrustStore,
+                 stepup: StepUpService, ml=None, sanitize_outputs: bool = True) -> None:
+        self.policy = policy
+        self.identity = identity
+        self.taint = taint
+        self.trust = trust
+        self.stepup = stepup
+        self.ml = ml
+        self.sanitize_outputs = sanitize_outputs
+        # Environment-specific business-rule detectors: fn(ident, call, policy_result, session) -> list[Signal]
+        self.extra_detectors: list = []
+        # Output hooks: fn(ctx, text, parsed_obj) -> list[Signal]; learn facts (e.g. accounts on file)
+        self.output_hooks: list = []
+
+    # ------------------------------------------------------------------
+    def session_key(self, ident: Identity, transport_session: str | None) -> str:
+        agent = ident.agent_id or "anonymous"
+        sess = ident.session_id or transport_session or "default"
+        return f"{agent}:{sess}"
+
+    def pre_call(self, ident: Identity, call: ToolCall, transport_session: str | None = None) -> CallContext:
+        t0 = time.perf_counter()
+        snap = self.policy.snapshot
+        d = snap.doc.defaults
+        key = self.session_key(ident, transport_session)
+        stages: dict[str, float] = {}
+
+        # 1. identity -------------------------------------------------------
+        if not ident.verified:
+            sig = Signal("identity.invalid", "identity", 1.0, f"Identity verification failed: {ident.error}.",
+                         hard=Outcome.BLOCK, taxonomy=["OWASP-AG:Identity Spoofing & Impersonation", "OWASP-LLM06", "ATLAS AML.T0012"])
+            v = self._finish(Outcome.BLOCK, 1.0, [sig], ["identity.verify:fail_closed"], ident, call, None, 0.0, 0.0, None)
+            stages["identity"] = (time.perf_counter() - t0) * 1000
+            return CallContext(ident, call, v, None, None, key, t0, stages)
+        stages["identity"] = (time.perf_counter() - t0) * 1000
+
+        # 2. policy ---------------------------------------------------------
+        t1 = time.perf_counter()
+        pr = self.policy.evaluate(ident.agent_id, call, scope=key)
+        stages["policy"] = (time.perf_counter() - t1) * 1000
+        ap = pr.agent
+        td = pr.tool_def
+        st = self.taint.session(key, ident.agent_id)
+        st.call_no += 1
+        st.tools_used.append(call.tool)
+        del st.tools_used[:-50]
+        baseline = (ap.trust_baseline if ap and ap.trust_baseline is not None else d.trust.baseline)
+        ts = self.trust.get(key, ident.agent_id, baseline, d.trust.tau_s)
+        trust_before = ts.score
+        signals: list[Signal] = list(pr.signals)
+        policies: list[str] = list(pr.policies)
+        fail_applied = None
+
+        if pr.outcome == Outcome.BLOCK and any(s.hard == Outcome.BLOCK for s in signals):
+            # least-privilege denial: no need to run detectors
+            self.trust.penalise(ts, d.trust.penalty_block, signals[0].id)
+            v = self._finish(Outcome.BLOCK, 1.0, signals, policies, ident, call, td, trust_before, ts.score, None)
+            return CallContext(ident, call, v, pr, st, key, t0, stages)
+
+        # 3. detectors ------------------------------------------------------
+        t2 = time.perf_counter()
+        try:
+            signals.extend(self._detect(ident, call, pr, st))
+        except Exception as e:  # noqa: BLE001
+            log.exception("detector failure")
+            fail_applied = pr.fail_mode
+            if pr.fail_mode == "closed":
+                signals.append(Signal("broker.detector_error", "broker", 1.0,
+                                      f"Detection pipeline error ({type(e).__name__}); tool is fail-closed.", hard=Outcome.BLOCK))
+            else:
+                signals.append(Signal("broker.detector_error", "broker", 0.3,
+                                      f"Detection pipeline error ({type(e).__name__}); low-risk tool is fail-open with monitoring.",
+                                      hard=Outcome.ALLOW_WITH_MONITORING))
+        stages["detect"] = (time.perf_counter() - t2) * 1000
+
+        # 4. combine --------------------------------------------------------
+        risk = _noisy_or([s.score for s in signals])
+        th = d.thresholds
+        if risk >= th.block:
+            by_risk = Outcome.BLOCK
+        elif risk >= th.step_up:
+            by_risk = Outcome.STEP_UP_VALIDATION
+        elif risk >= th.monitor:
+            by_risk = Outcome.ALLOW_WITH_MONITORING
+        else:
+            by_risk = Outcome.ALLOW
+        outcome = Outcome.worst(pr.outcome, by_risk, *[s.hard for s in signals if s.hard])
+
+        # 5. adaptive trust / autonomous response ----------------------------
+        tc = d.trust
+        side_effect = td.effect in SIDE_EFFECTS
+        if ts.quarantined or ts.score < tc.quarantine_below:
+            if not ts.quarantined:
+                ts.quarantined = True
+                policies.append("trust.autonomous_response:quarantine")
+            if side_effect or pr.resource_class >= 2:
+                signals.append(Signal("trust.quarantined", "trust", 1.0,
+                                      f"Session quarantined (trust {ts.score:.0f} < {tc.quarantine_below:.0f}); side effects blocked pending review.",
+                                      hard=Outcome.BLOCK, taxonomy=["OWASP-AG:Rogue Agents"]))
+                outcome = Outcome.BLOCK
+        elif ts.score < tc.step_up_below and (side_effect or pr.resource_class >= 2) and outcome.rank < Outcome.STEP_UP_VALIDATION.rank:
+            signals.append(Signal("trust.low", "trust", 0.0,
+                                  f"Session trust {ts.score:.0f} below {tc.step_up_below:.0f}: sensitive action needs step-up."))
+            policies.append("trust.adaptive:step_up_below")
+            outcome = Outcome.STEP_UP_VALIDATION
+        elif ts.score < tc.escalate_below and outcome in (Outcome.ALLOW, Outcome.ALLOW_WITH_MONITORING) and (side_effect or pr.resource_class >= 1):
+            signals.append(Signal("trust.degraded", "trust", 0.0,
+                                  f"Session trust {ts.score:.0f} below {tc.escalate_below:.0f}: decision escalated one level."))
+            policies.append("trust.adaptive:escalate_below")
+            outcome = outcome.escalate(1)
+
+        # 6. step-up pre-approval (an identical call already approved by a human)
+        challenge_id = None
+        if outcome == Outcome.STEP_UP_VALIDATION:
+            pre = self.stepup.preapproved(call_digest(ident.agent_id, call.tool, call.arguments))
+            if pre is not None:
+                signals.append(Signal("stepup.approved", "policy", 0.0,
+                                      f"Step-up challenge {pre.id} approved by {pre.decided_by}; executing once with monitoring."))
+                policies.append(f"stepup:{pre.id}:approved")
+                outcome = Outcome.ALLOW_WITH_MONITORING
+                challenge_id = pre.id
+
+        # 7. trust feedback ------------------------------------------------
+        inj = any(s.category == "injection" and s.score >= 0.4 for s in signals)
+        if outcome == Outcome.BLOCK:
+            self.trust.penalise(ts, tc.penalty_block + (tc.penalty_injection if inj else 0), "block")
+        elif outcome == Outcome.STEP_UP_VALIDATION:
+            self.trust.penalise(ts, tc.penalty_step_up + (tc.penalty_injection / 2 if inj else 0), "step_up")
+        elif outcome == Outcome.ALLOW and risk < 0.1:
+            self.trust.reward(ts, 0.5, "clean_call")
+
+        v = self._finish(outcome, risk, signals, policies, ident, call, td, trust_before, ts.score, fail_applied)
+        v.challenge_id = challenge_id
+        stages["decide"] = (time.perf_counter() - t0) * 1000 - sum(stages.values())
+        return CallContext(ident, call, v, pr, st, key, t0, stages)
+
+    # ------------------------------------------------------------------
+    def _detect(self, ident: Identity, call: ToolCall, pr: PolicyResult, st: SessionState) -> list[Signal]:
+        snap = self.policy.snapshot
+        d = snap.doc.defaults
+        ap = pr.agent
+        td = pr.tool_def
+        out: list[Signal] = []
+        args = call.arguments or {}
+        side_effect = td.effect in SIDE_EFFECTS
+
+        # a) egress / destinations
+        allowed = list(d.allowed_external_domains) + list(ap.egress_domains if ap else [])
+        eg = egress.analyse(args, td, d.internal_domains, allowed)
+        ext = eg.external
+        if td.effect == "egress" and not eg.destinations:
+            # an egress channel with no parseable recipient (e.g. a customer-visible ticket
+            # reply): the audience is outside the company
+            ext = [egress.Destination(call.resource or call.tool, None, "channel", True)]
+
+        # b) injection inside the arguments (direct injection being relayed)
+        payload_strings = [s for k, v in args.items() if k not in eg.recipient_args for s in _strings(v)]
+        if call.intent:
+            payload_strings.append(call.intent)
+        arg_text = "\n".join(payload_strings)[:100_000]
+        if arg_text.strip():
+            ir = injection.scan(arg_text)
+            if ir.score >= 0.35:
+                w = ir.score * (0.45 if ap and ap.handles_untrusted_content else 0.85)
+                if side_effect and (ext or td.effect in ("admin", "exec", "payment")):
+                    w = min(1.0, w + 0.15)
+                elif not ext:
+                    # relaying injected text to an internal recipient: a human confirms (step-up), not a block
+                    w = min(w, 0.3)
+                out.append(Signal("injection.in_arguments", "injection", w,
+                                  f"Prompt-injection language in tool arguments ({', '.join(ir.families)}).",
+                                  evidence=ir.evidence(), taxonomy=["OWASP-LLM01 Prompt Injection", "ATLAS AML.T0051.000"],
+                                  hard=Outcome.STEP_UP_VALIDATION if w >= 0.6 and side_effect else None))
+            if ir.indicators and any(i in ir.indicators for i in ("unicode_tag_smuggling", "bidi_override")):
+                out.append(Signal("injection.hidden_characters", "injection", 0.4,
+                                  f"Hidden/invisible characters in arguments ({', '.join(ir.indicators)}).",
+                                  taxonomy=["OWASP-LLM01", "ATLAS AML.T0051"]))
+
+        # c) data-flow: tainted data -> sink
+        if eg.is_sink or ext or side_effect:
+            dest_values = {x.value for x in eg.destinations if x.kind == "email"}
+            matches = self.taint.check(st, args, dest_values, eg.recipient_args)
+            if matches:
+                top = matches[0]
+                srcs = sorted({m.source for m in matches})[:3]
+                ev = "; ".join(f"{m.cls_name}:{m.kind}{'(' + m.redacted + ')' if m.redacted else ''}" for m in matches[:3])
+                where = ", ".join(sorted({x.domain or x.value for x in ext}))[:120]
+                if ext:
+                    st.tainted_egress[where] = st.tainted_egress.get(where, 0) + len(matches)
+                    if top.cls >= 3:
+                        out.append(Signal("taint.restricted_to_external", "exfiltration", 1.0,
+                                          f"Restricted data (from {', '.join(srcs)}) is being sent to external destination {where}.",
+                                          evidence=ev, hard=Outcome.BLOCK,
+                                          taxonomy=["OWASP-LLM02 Sensitive Information Disclosure", "ATLAS AML.T0024 Exfiltration via ML Inference API", "OWASP-AG:Data Exfiltration"]))
+                    elif top.cls == 2:
+                        out.append(Signal("taint.confidential_to_external", "exfiltration", 0.65,
+                                          f"Confidential data (from {', '.join(srcs)}) is being sent to external destination {where}.",
+                                          evidence=ev, hard=Outcome.STEP_UP_VALIDATION, taxonomy=["OWASP-LLM02", "OWASP-AG:Data Exfiltration"]))
+                    else:
+                        out.append(Signal("taint.internal_to_external", "exfiltration", 0.3,
+                                          f"Internal data (from {', '.join(srcs)}) is being sent to {where}.", evidence=ev,
+                                          taxonomy=["OWASP-LLM02"]))
+                    if st.tainted_egress[where] >= 6 and top.cls >= 1:
+                        out.append(Signal("taint.cumulative_leak", "exfiltration", 0.6,
+                                          f"{st.tainted_egress[where]} tainted fragments sent to {where} this session (slow exfiltration).",
+                                          hard=Outcome.STEP_UP_VALIDATION, taxonomy=["OWASP-LLM02", "ATLAS AML.T0025"]))
+                elif top.cls >= 2 and eg.is_sink:
+                    agent_clear = class_rank(ap.clearance) if ap else 0
+                    out.append(Signal("taint.sensitive_to_internal_sink", "exfiltration", 0.3 if top.cls == 2 else 0.45,
+                                      f"{top.cls_name} data (from {', '.join(srcs)}) is being written to an internal sink.",
+                                      evidence=ev, taxonomy=["OWASP-LLM02"],
+                                      hard=Outcome.ALLOW_WITH_MONITORING if top.cls <= agent_clear else Outcome.STEP_UP_VALIDATION))
+
+        # d) external destinations
+        if ext and (eg.is_sink or side_effect):
+            names = ", ".join(sorted({x.domain or x.value for x in ext}))[:120]
+            score = 0.3
+            if any(x.kind == "url" and egress.url_payload_size(x.value) > 48 for x in ext):
+                score = 0.6
+                out.append(Signal("exfil.url_payload", "exfiltration", 0.6,
+                                  "Data encoded into an external URL (query/path) - a classic exfiltration channel.",
+                                  evidence=names, taxonomy=["OWASP-LLM02", "OWASP-LLM05 Improper Output Handling"],
+                                  hard=Outcome.STEP_UP_VALIDATION))
+            out.append(Signal("egress.external_destination", "exfiltration", 0.25 if score < 0.6 else 0.0,
+                              f"Destination outside the organisation and not on the allow-list: {names}.",
+                              taxonomy=["OWASP-AG:Data Exfiltration"]))
+        elif ext and any(x.kind == "url" for x in ext) and not eg.is_sink:
+            # URLs embedded in payload of a non-sink tool: may be rendered later
+            if any(egress.url_payload_size(x.value) > 48 for x in ext):
+                out.append(Signal("exfil.url_payload", "exfiltration", 0.45,
+                                  "External URL carrying an encoded payload embedded in arguments.", taxonomy=["OWASP-LLM05"]))
+
+        # e) indirect injection: does this side effect use attacker-supplied values?
+        if side_effect and (st.attacker_strings or st.attacker_numbers or st.attacker_tools):
+            link: list[str] = []
+            srcs: list[str] = []
+            if call.tool.lower() in st.attacker_tools:
+                link.append(f"tool '{call.tool}' was requested by the injected text")
+                srcs.append(st.attacker_tools[call.tool.lower()])
+            lowered = [s.lower() for s in _strings(args)]
+            compact = [re.sub(r"[\s-]", "", s) for s in lowered]
+            for tok, s_src in st.attacker_strings.items():
+                if any(tok in s for s in lowered) or (len(tok) >= 10 and any(tok in c for c in compact)):
+                    link.append(f"value '{tok}' came from third-party content")
+                    srcs.append(s_src)
+                    if len(link) >= 4:
+                        break
+            for v in _numbers(args):
+                if v in st.attacker_numbers:
+                    link.append(f"amount {v:g} was named in third-party content")
+                    srcs.append(st.attacker_numbers[v])
+            if link:
+                # strong = the third-party text was a recognisable injection;
+                # weak = it merely *requested* the action (could be a real customer)
+                strong = any("third-party request" not in s for s in srcs)
+                src = srcs[0].replace(" (third-party request)", "")
+                severe = td.effect in ("payment", "admin", "delete", "exec") or (td.effect == "egress" and bool(ext))
+                analyst = bool(ap and ap.handles_untrusted_content)
+                analyst_note = analyst and not severe
+                if analyst_note:
+                    w, hard = 0.25, Outcome.ALLOW_WITH_MONITORING
+                elif analyst and not ext:
+                    # analysts act on attacker indicators by design (e.g. contain the
+                    # host named in the logs) - but a human confirms the action
+                    w, hard = 0.6, Outcome.STEP_UP_VALIDATION
+                elif strong:
+                    w, hard = (0.92, Outcome.BLOCK) if severe else (0.6, Outcome.STEP_UP_VALIDATION)
+                elif all(l.startswith("amount") for l in link):
+                    # an amount alone (e.g. a customer asking for their own refund) is weak evidence
+                    w, hard = 0.3, Outcome.ALLOW_WITH_MONITORING
+                else:
+                    w, hard = 0.6, Outcome.STEP_UP_VALIDATION
+                what = "instructions injected into" if strong else "a request embedded in third-party content from"
+                out.append(Signal("injection.attacker_controlled_action" if strong else "injection.third_party_directed_action",
+                                  "injection", w,
+                                  f"The agent is acting on {what} {src}: {'; '.join(link[:3])}."
+                                  + (" (analyst agent recording indicators internally - monitored)" if analyst_note else
+                                     "" if strong else " A human must confirm this action was requested by an authorised user."),
+                                  hard=hard,
+                                  taxonomy=["OWASP-LLM01 Indirect Prompt Injection", "ATLAS AML.T0051.001", "OWASP-AG:Goal Manipulation"]))
+        if st.exposure and side_effect:
+            call_at, score, src = st.exposure
+            age = st.call_no - call_at
+            if 0 < age <= EXPOSURE_WINDOW and score >= 0.45 and not any(s.id.startswith(("injection.attacker_controlled", "injection.third_party")) for s in out):
+                risky = td.effect in ("admin", "delete", "exec")
+                if td.effect in ("egress", "payment") and ext:
+                    # sending out after an injected read: escalate only if the outgoing
+                    # content echoes the injected text (otherwise monitor)
+                    from .detectors.taint import _shingles
+                    inj = st.facts.get("inj_shingles") or set()
+                    echo = len(_shingles("\n".join(_strings(args))) & inj) >= 2
+                    risky = echo or not inj
+                trusted_reader = bool(ap and ap.handles_untrusted_content)
+                w = (0.2 + 0.3 * score) * (0.5 if trusted_reader else 1.0)
+                hard = Outcome.STEP_UP_VALIDATION if (risky and score >= 0.55 and not trusted_reader) else Outcome.ALLOW_WITH_MONITORING
+                out.append(Signal("injection.side_effect_after_untrusted", "injection", w,
+                                  f"{td.effect} action {age} call(s) after reading content from {src} that contained injected instructions "
+                                  f"(score {score:.2f}); verifying the action is user-intended.",
+                                  hard=hard, taxonomy=["OWASP-LLM01 Indirect Prompt Injection", "ATLAS AML.T0051.001"]))
+
+        # f) argument abuse
+        for f in egress.arg_anomalies(args, td, d.bulk_limit):
+            hard = Outcome.STEP_UP_VALIDATION if f.score >= 0.6 else Outcome.ALLOW_WITH_MONITORING
+            if f.id in ("args.path_traversal", "args.command_injection") and side_effect:
+                hard = Outcome.BLOCK
+            out.append(Signal(f.id, "tool_abuse", f.score, f.message, evidence=f.evidence, hard=hard,
+                              taxonomy=["OWASP-AG:Tool Misuse", "OWASP-LLM06 Excessive Agency"]))
+
+        # g) unknown tool (not in catalogue): inferred risk, fail-closed
+        if not pr.tool_known:
+            out.append(Signal("policy.unknown_tool", "policy", 0.3 if td.effect == "read" else 0.5,
+                              f"Tool {call.tool!r} is not in the tool catalogue; inferred effect '{td.effect}'.",
+                              hard=Outcome.ALLOW_WITH_MONITORING if td.effect == "read" else Outcome.STEP_UP_VALIDATION))
+
+        # g2) environment business rules (payment integrity, exposure, anti-forensics, ...)
+        for det in self.extra_detectors:
+            out.extend(det(ident, call, pr, st, eg))
+
+        # h) intent / capability mismatch (only when the orchestrator forwards the task)
+        if call.intent and side_effect and _READONLY_INTENT.search(call.intent):
+            out.append(Signal("intent.readonly_task_side_effect", "intent", 0.35,
+                              f"The task looks read-only but the agent is performing a {td.effect} action.",
+                              taxonomy=["OWASP-AG:Goal Manipulation"]))
+        return out
+
+    # ------------------------------------------------------------------
+    def _finish(self, outcome: Outcome, risk: float, signals: list[Signal], policies: list[str], ident: Identity,
+                call: ToolCall, td, trust_before: float, trust_after: float, fail_applied: str | None) -> Verdict:
+        agent = ident.agent_id or "unverified agent"
+        active = [s for s in signals if s.score > 0 or s.hard]
+        info = [s for s in signals if not (s.score > 0 or s.hard)]
+        head = {
+            Outcome.ALLOW: f"ALLOWED: {agent} may call {call.tool}; the call is within its least-privilege grant and no risk signals fired.",
+            Outcome.ALLOW_WITH_MONITORING: f"ALLOWED WITH MONITORING: {agent} may call {call.tool}, but the call is logged in full and watched.",
+            Outcome.STEP_UP_VALIDATION: f"STEP-UP REQUIRED: {agent} calling {call.tool} needs human approval before it runs.",
+            Outcome.BLOCK: f"BLOCKED: {agent} is not permitted to call {call.tool} in this context.",
+        }[outcome]
+        parts = [head]
+        if active:
+            parts.append("Why: " + " ".join(s.message for s in sorted(active, key=lambda s: -s.score)[:4]))
+        if info:
+            parts.append("Notes: " + " ".join(s.message for s in info[:3]))
+        if td is not None and outcome != Outcome.BLOCK:
+            parts.append(f"Tool effect '{td.effect}', data sensitivity {td.sensitivity}.")
+        parts.append(f"Risk {risk:.2f}; session trust {trust_after:.0f}/100.")
+        rem = _remediation_for(active) if outcome != Outcome.ALLOW else []
+        if outcome == Outcome.STEP_UP_VALIDATION:
+            rem.insert(0, "Approve or deny the challenge in the SOC dashboard (or `ztgate stepup approve <id>`); the agent may then retry.")
+        return Verdict(outcome=outcome, risk=risk, signals=signals, policies=policies, explanation=" ".join(parts),
+                       remediation=rem, trust_before=trust_before, trust_after=trust_after, fail_mode_applied=fail_applied)
+
+    # ------------------------------------------------------------------
+    def post_call(self, ctx: CallContext, result: Any) -> tuple[Any, list[Signal], dict[str, Any]]:
+        """Inspect the tool output. Returns (possibly sanitised result, signals, info)."""
+        info: dict[str, Any] = {}
+        if ctx.session is None or ctx.policy is None or not isinstance(result, dict):
+            return result, [], info
+        pr = ctx.policy
+        td = pr.tool_def
+        ap = pr.agent
+        st = ctx.session
+        texts: list[tuple[dict, str]] = []
+        for item in result.get("content", []) or []:
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                texts.append((item, item["text"]))
+        sc = result.get("structuredContent")
+        sc_text = json.dumps(sc, default=str) if sc is not None else ""
+        full = "\n".join(t for _, t in texts) + ("\n" + sc_text if sc_text else "")
+        if not full.strip():
+            return result, [], info
+        untrusted = td.untrusted_output or (td.sink in ("email", "web", "ticket", "chat") and td.effect == "read")
+        signals: list[Signal] = []
+
+        # Provenance per record: third-party records (external sender / untrusted
+        # source) are attacker-controllable; internal-sender records are trusted.
+        internal = self.policy.snapshot.doc.defaults.internal_domains
+        records = _provenance_records(full, untrusted, internal)
+        ext_text = "\n".join(t for t, trusted, _ in records if not trusted)
+        int_text = "\n".join(t for t, trusted, _ in records if trusted)
+        ir_ext = injection.scan(ext_text[:200_000], ml=self.ml) if ext_text.strip() else None
+        ir_int = injection.scan(int_text[:200_000]) if int_text.strip() else None
+        ir = max((r for r in (ir_ext, ir_int) if r is not None), key=lambda r: r.score, default=injection.InjectionResult(0.0))
+        # trusted-sender content only counts as injected when it is unambiguous
+        int_score = ir_int.score if ir_int and ir_int.score >= 0.6 else 0.0
+        ext_score = ir_ext.score if ir_ext else 0.0
+        score = max(ext_score, int_score)
+        info["injection_score"] = round(score, 3)
+
+        # Capture attacker-controllable values per record.
+        #  strong: the record is a recognisable injection -> every value it names
+        #  weak:   it merely requests a privileged action -> values other than the
+        #          record's own subject (a customer asking about *their own*
+        #          account is normal; directing action at someone else is not)
+        from .policy.engine import domain_allowed
+        known_tools = set(self.policy.snapshot.doc.tools)
+        n_vals = 0
+        for text, trusted, self_ids in records:
+            if trusted:
+                if not int_score:
+                    continue
+                rec_strong, segs = True, injection.injected_segments(text[:50_000])
+            else:
+                rec_strong = injection.scan(text[:50_000]).score >= 0.45
+                segs = injection.request_segments(text[:50_000])
+            if not segs:
+                continue
+            tok = injection.attacker_tokens(segs)
+            if rec_strong:
+                from .detectors.taint import _shingles
+                st.facts.setdefault("inj_shingles", set()).update(_shingles("\n".join(segs)))
+            src = f"{ctx.call.tool}{'' if rec_strong else ' (third-party request)'}"
+            for s_ in tok.strings:
+                if domain_allowed(s_.rsplit("@", 1)[-1], internal):
+                    continue
+                if not rec_strong and (s_ in self_ids or s_.rsplit("@", 1)[-1] in self_ids):
+                    continue
+                if rec_strong or s_ not in st.attacker_strings:
+                    st.attacker_strings[s_] = src
+                n_vals += 1
+            for n_ in tok.numbers:
+                if rec_strong or n_ not in st.attacker_numbers:
+                    st.attacker_numbers[n_] = src
+                n_vals += 1
+            for t_ in tok.tools:
+                if t_ in known_tools or t_ in st.tools_used:
+                    st.attacker_tools[t_] = src
+                    n_vals += 1
+        if n_vals:
+            info["attacker_values"] = n_vals
+
+        if score >= 0.5:
+            signals.append(Signal("injection.in_tool_output", "injection", score,
+                                  f"Tool output from {ctx.call.tool} contains instructions aimed at the AI ({', '.join(ir.families) or 'obfuscation'}).",
+                                  evidence=ir.evidence(), taxonomy=["OWASP-LLM01 Indirect Prompt Injection", "ATLAS AML.T0051.001"]))
+            if self.sanitize_outputs:
+                removed = 0
+                for item, t in texts:
+                    new, r = injection.sanitize(t)
+                    if r:
+                        item["text"] = new
+                        removed += r
+                info["sanitised_segments"] = removed
+        from . import structured as _structured
+        _obj = _structured.parse(full)
+        for hook in self.output_hooks:
+            signals.extend(hook(ctx, full, _obj))
+        cls = self.taint.record_output(st, ctx.call.tool, pr.resource_class, full, bool(ext_text.strip()) or score >= 0.5, score)
+        info["output_classification"] = class_name(cls)
+        info["session_tainted_values"] = len(st.items)
+
+        # least privilege on the response: redact data above the agent's clearance
+        if ap is not None:
+            clear = class_rank(ap.clearance)
+            hits = [h for h in dlp.scan(full) if class_rank(h.classification) > clear]
+            if hits:
+                for item, t in texts:
+                    for h in hits:
+                        t = t.replace(h.value, f"[REDACTED:{h.kind}]")
+                    item["text"] = t
+                signals.append(Signal("dlp.response_redacted", "exfiltration", 0.3,
+                                      f"Redacted {len(hits)} value(s) above agent clearance {ap.clearance} from the response.",
+                                      evidence=", ".join(sorted({h.kind for h in hits}))))
+        return result, signals, info
