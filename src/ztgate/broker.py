@@ -95,6 +95,9 @@ def _numbers(obj: Any, depth: int = 0) -> list[float]:
     return []
 
 
+_CREDENTIAL_KINDS = {"private_key", "aws_access_key", "aws_secret_key", "github_token", "slack_token",
+                     "stripe_key", "google_api_key", "connection_string", "jwt", "api_key_generic"}
+
 _SENDER_KEYS = ("from", "sender", "author", "from_address", "reply_to", "submitted_by", "created_by", "requester")
 
 
@@ -600,16 +603,18 @@ class Broker:
         info["output_classification"] = class_name(cls)
         info["session_tainted_values"] = len(st.items)
 
-        # least privilege on the response: redact data above the agent's clearance
+        # Least privilege on the response: access to the *resource* was already decided
+        # from its catalogue classification, so business data the agent is cleared for
+        # (e.g. vendor IBANs for finance) passes through. Only live credentials, which
+        # no agent needs to see, are redacted from responses.
         if ap is not None:
-            clear = class_rank(ap.clearance)
-            hits = [h for h in dlp.scan(full) if class_rank(h.classification) > clear]
+            hits = [h for h in dlp.scan(full, entropy=False) if h.kind in _CREDENTIAL_KINDS]
             if hits:
                 for item, t in texts:
                     for h in hits:
                         t = t.replace(h.value, f"[REDACTED:{h.kind}]")
                     item["text"] = t
                 signals.append(Signal("dlp.response_redacted", "exfiltration", 0.3,
-                                      f"Redacted {len(hits)} value(s) above agent clearance {ap.clearance} from the response.",
+                                      f"Redacted {len(hits)} credential(s) from the response (agents never need raw secrets).",
                                       evidence=", ".join(sorted({h.kind for h in hits}))))
         return result, signals, info
