@@ -7,3 +7,5 @@ runs/
 .sentinel/
 *.tampered-*
 .pytest_cache/
+demo-audit/
+.ztgate-demo-keys/

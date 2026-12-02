@@ -253,8 +253,9 @@ class SentinelCore:
             "agent": kc.agent or "unverified",
             "tool": kc.tool,
             "decision": event.get("decision"),
-            "reason": event.get("reason") or "",
-            "explanation": v.explanation if v else event.get("reason", ""),
+            # contract field: the full plain-language explanation (the short form went to the runner)
+            "reason": (v.explanation if v else event.get("reason")) or "",
+            "reported_reason": event.get("reason") or "",
             "remediation": v.remediation if v else (["Present a valid agent token matching X-Sentinel-Agent."]
                                                     if kc.agent == "unverified" else []),
             "args": kc.args,
@@ -291,7 +292,12 @@ def short_reason(v) -> str:
         return {"ALLOW": "within least-privilege policy; no risk signals",
                 "MONITOR": "allowed with monitoring per policy"}.get(KIT_ACTION[v.outcome], v.explanation[:200])
     top = sorted(active, key=lambda s: -s.score)[:2]
-    return " | ".join(s.message for s in top)[:500]
+    pol = [p for p in v.policies if p in {s.id for s in top}] or v.policies[:1]
+    msg = " ".join(s.message for s in top)
+    out = f"{msg} [policy: {', '.join(pol)}]" if pol else msg
+    if v.remediation:
+        out += f" Remediation: {v.remediation[0]}"
+    return out[:600]
 
 
 # ---------------------------------------------------------------------------

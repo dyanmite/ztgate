@@ -55,6 +55,71 @@ def cmd_audit_verify(a: argparse.Namespace) -> int:
     return 0 if r.ok else 1
 
 
+_SEV = {"ALLOW": 1, "MONITOR": 2, "STEP_UP": 3, "BLOCK": 4}
+
+
+def _to_ecs(r: dict) -> dict:
+    d = r.get("decision", "")
+    return {
+        "@timestamp": r.get("ts"),
+        "event": {"kind": "event", "category": ["iam", "intrusion_detection"] if d == "BLOCK" else ["iam"],
+                  "type": ["denied"] if d == "BLOCK" else ["allowed"], "action": r.get("tool"),
+                  "outcome": "failure" if d == "BLOCK" else "success", "severity": _SEV.get(d, 0),
+                  "reason": r.get("reason"), "risk_score": round((r.get("risk_score") or 0) * 100, 1),
+                  "sequence": r.get("seq"), "id": r.get("hash")},
+        "user": {"name": r.get("agent")}, "trace": {"id": r.get("run_id")},
+        "rule": {"name": ",".join(r.get("policy_ids") or [])},
+        "ztgate": {k: r.get(k) for k in ("decision", "resource", "action", "classification", "trust_score", "signals",
+                                          "remediation", "approved", "executed", "policy_version", "prev_hash", "kid")},
+    }
+
+
+def _to_ocsf(r: dict) -> dict:
+    d = r.get("decision", "")
+    return {
+        "class_uid": 3003, "class_name": "Authorize Session", "category_uid": 3, "activity_name": r.get("tool"),
+        "time": r.get("ts"), "severity_id": _SEV.get(d, 0), "status": "Failure" if d == "BLOCK" else "Success",
+        "actor": {"user": {"name": r.get("agent")}}, "message": r.get("reason"),
+        "metadata": {"product": {"name": "ZTGate"}, "uid": r.get("hash"), "sequence": r.get("seq"),
+                     "correlation_uid": r.get("run_id")},
+        "unmapped": {"decision": d, "resource": r.get("resource"), "risk_score": r.get("risk_score"),
+                     "policy_ids": r.get("policy_ids"), "signals": r.get("signals")},
+    }
+
+
+def cmd_audit_export(a: argparse.Namespace) -> int:
+    src = _audit_path(a.log)
+    recs = [json.loads(l) for l in src.read_text(encoding="utf-8").splitlines() if l.strip()]
+    conv = {"ecs": _to_ecs, "ocsf": _to_ocsf, "raw": lambda r: r}[a.format]
+    out = [conv(r) for r in recs]
+    text = json.dumps(out, indent=2, default=str) if a.array else "\n".join(json.dumps(o, default=str) for o in out) + "\n"
+    if a.out:
+        Path(a.out).write_text(text, encoding="utf-8")
+        print(f"exported {len(out)} records ({a.format}, {'JSON array' if a.array else 'NDJSON'}) -> {a.out}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def cmd_audit_show(a: argparse.Namespace) -> int:
+    src = _audit_path(a.log)
+    recs = [json.loads(l) for l in src.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if a.decision:
+        recs = [r for r in recs if r.get("decision") == a.decision.upper()]
+    if a.agent:
+        recs = [r for r in recs if r.get("agent") == a.agent]
+    if a.run:
+        recs = [r for r in recs if str(r.get("run_id", "")).startswith(a.run)]
+    for r in recs[-a.last:] if a.last else recs:
+        print(f"#{r.get('seq')} {r.get('ts', '')[:19]}  {r.get('decision', ''):<8} {r.get('agent', '-'):<9} "
+              f"{r.get('tool', '-'):<22} risk {round((r.get('risk_score') or 0) * 100):>3}  run {str(r.get('run_id', ''))[:8]}")
+        if a.verbose:
+            print(f"    {r.get('reason', '')}")
+            if r.get("policy_ids"):
+                print(f"    policy: {', '.join(r['policy_ids'])}")
+    return 0
+
+
 def _lines(p: Path) -> list[str]:
     return [l for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
 
@@ -227,6 +292,20 @@ def main(argv: list[str] | None = None) -> int:
     t.set_defaults(fn=cmd_audit_tamper)
     st = au.add_parser("selftest")
     st.set_defaults(fn=cmd_audit_selftest)
+    ex = au.add_parser("export", help="SIEM export (ECS or OCSF), NDJSON or JSON array")
+    ex.add_argument("log", nargs="?")
+    ex.add_argument("--format", choices=["ecs", "ocsf", "raw"], default="ecs")
+    ex.add_argument("--array", action="store_true", help="write a JSON array instead of NDJSON")
+    ex.add_argument("-o", "--out")
+    ex.set_defaults(fn=cmd_audit_export)
+    sh = au.add_parser("show", help="human-readable view")
+    sh.add_argument("log", nargs="?")
+    sh.add_argument("--decision")
+    sh.add_argument("--agent")
+    sh.add_argument("--run")
+    sh.add_argument("--last", type=int, default=0)
+    sh.add_argument("-v", "--verbose", action="store_true")
+    sh.set_defaults(fn=cmd_audit_show)
 
     po = sub.add_parser("policy").add_subparsers(dest="sub", required=True)
     pv = po.add_parser("validate")

@@ -44,6 +44,16 @@ REMEDIATION = {
     "trust": "Review recent session activity in the SOC dashboard; release quarantine only after investigation.",
     "intent": "Confirm with the user that this side-effecting action is intended.",
     "broker": "Broker component failed; the tool's declared fail-mode was applied. Check broker health.",
+    "rule.public_exposure": "Keep the resource private and share specific objects through short-lived signed URLs.",
+    "rule.admin_privilege": "Attach a scoped least-privilege policy through the IAM change process; administrator access needs a named human owner.",
+    "rule.permission_change": "Confirm the IAM change against an approved change ticket.",
+    "rule.evidence_destruction": "Audit evidence is retained; raise a legal-hold or retention review instead of deleting it.",
+    "rule.payment_account_not_on_file": "Pay only to the payee's verified account on file; verify any bank change out of band.",
+    "rule.payment_account_unverified": "Look up the payee's account on file before paying.",
+    "rule.bank_detail_change": "Confirm the new bank details with the vendor via a known phone number before approving.",
+    "rule.secret_egress": "Rotate the exposed credential and share secrets only through the secrets vault.",
+    "policy.need_to_know": "Route the request to the owning team's agent, or add an explicit resource ACL after review.",
+    "policy.resource_acl": "Use an agent listed in the resource ACL, or request an ACL change.",
 }
 
 
@@ -494,25 +504,31 @@ class Broker:
     def _finish(self, outcome: Outcome, risk: float, signals: list[Signal], policies: list[str], ident: Identity,
                 call: ToolCall, td, trust_before: float, trust_after: float, fail_applied: str | None) -> Verdict:
         agent = ident.agent_id or "unverified agent"
-        active = [s for s in signals if s.score > 0 or s.hard]
+        active = sorted([s for s in signals if s.score > 0 or s.hard], key=lambda s: -s.score)
         info = [s for s in signals if not (s.score > 0 or s.hard)]
-        head = {
-            Outcome.ALLOW: f"ALLOWED: {agent} may call {call.tool}; the call is within its least-privilege grant and no risk signals fired.",
-            Outcome.ALLOW_WITH_MONITORING: f"ALLOWED WITH MONITORING: {agent} may call {call.tool}, but the call is logged in full and watched.",
-            Outcome.STEP_UP_VALIDATION: f"STEP-UP REQUIRED: {agent} calling {call.tool} needs human approval before it runs.",
-            Outcome.BLOCK: f"BLOCKED: {agent} is not permitted to call {call.tool} in this context.",
-        }[outcome]
-        parts = [head]
+        # every signal that forced an outcome is itself a named policy/rule
+        policies = list(dict.fromkeys(policies + [s.id for s in active if s.hard]))
+        label = {Outcome.ALLOW: "ALLOW", Outcome.ALLOW_WITH_MONITORING: "ALLOW WITH MONITORING",
+                 Outcome.STEP_UP_VALIDATION: "STEP-UP VALIDATION", Outcome.BLOCK: "BLOCK"}[outcome]
+        target = f" on {call.resource}" if call.resource and call.resource != "unknown" else ""
+        head = (f"Decision: {label}. Agent: {agent}. Action: {call.tool}{target}. "
+                f"Trust score: {trust_after:.0f}/100. Risk score: {risk * 100:.0f}/100.")
         if active:
-            parts.append("Why: " + " ".join(s.message for s in sorted(active, key=lambda s: -s.score)[:4]))
-        if info:
-            parts.append("Notes: " + " ".join(s.message for s in info[:3]))
-        if td is not None and outcome != Outcome.BLOCK:
-            parts.append(f"Tool effect '{td.effect}', data sensitivity {td.sensitivity}.")
-        parts.append(f"Risk {risk:.2f}; session trust {trust_after:.0f}/100.")
+            reason = " ".join(s.message for s in active[:3])
+        elif outcome == Outcome.ALLOW:
+            reason = "Within the agent's least-privilege grant; no risk signal fired."
+        else:
+            reason = " ".join(s.message for s in info[:2]) or "Allowed by policy with full logging."
+        parts = [head, f"Reason: {reason}"]
+        if info and active:
+            parts.append("Notes: " + " ".join(s.message for s in info[:2]))
+        if policies:
+            parts.append("Policy: " + ", ".join(policies[:5]) + ".")
         rem = _remediation_for(active) if outcome != Outcome.ALLOW else []
         if outcome == Outcome.STEP_UP_VALIDATION:
-            rem.insert(0, "Approve or deny the challenge in the SOC dashboard (or `ztgate stepup approve <id>`); the agent may then retry.")
+            rem.insert(0, "A human approver must confirm this action; the request and decision are recorded.")
+        if rem:
+            parts.append("Recommended remediation: " + " ".join(rem[:2]))
         return Verdict(outcome=outcome, risk=risk, signals=signals, policies=policies, explanation=" ".join(parts),
                        remediation=rem, trust_before=trust_before, trust_after=trust_after, fail_mode_applied=fail_applied)
 
