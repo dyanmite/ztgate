@@ -154,6 +154,10 @@ class SentinelCore:
         self._sync_domains()
         self.watcher = PolicyWatcher(self.policy, self.policy_path, self.s.policy_poll_ms)
         self.watcher.start()
+        for log_ in (self.audit, self.system):
+            if log_.rotated_from:
+                self.system.append("audit_key_rotated", {"log": str(log_.path.name), "new_kid": log_.kid,
+                                                         "previous_kids": log_.rotated_from})
         self.system.append("broker_start", {"version": __version__, "policy_version": self.policy.snapshot.version,
                                             "policy_sha256": self.policy.snapshot.sha256,
                                             "audit_pubkey": self.audit.pubkey_b64, "ml_enabled": self.ml is not None})

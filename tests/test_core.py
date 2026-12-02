@@ -47,6 +47,25 @@ def test_tampering_detected(log: Path, tmp_path: Path, mode: str) -> None:
     assert not r.ok and r.findings
 
 
+def test_restart_with_new_key_still_verifies(log: Path) -> None:
+    """Container restarts may bring a fresh signing key: old and new records must both verify."""
+    al = AuditLog(log, Ed25519PrivateKey.generate())
+    assert al.rotated_from
+    al.append("tool_call", {"run_id": "r", "agent": "hr", "tool": "t", "decision": "ALLOW", "reason": "after restart"})
+    assert verify_log(log).ok
+
+
+def test_attacker_key_not_accepted_when_pinned(log: Path, tmp_path: Path) -> None:
+    from ztgate.audit.chain import read_pubkeys
+    pinned = (Path(str(log) + ".pub")).read_text()
+    p = _copy(log, tmp_path / "forged.jsonl")
+    AuditLog(p, Ed25519PrivateKey.generate()).append(  # attacker appends with their own key...
+        "tool_call", {"run_id": "x", "agent": "hr", "tool": "t", "decision": "ALLOW", "reason": "forged"})
+    assert verify_log(p).ok is True          # ...which the sidecar alone cannot distinguish
+    assert not verify_log(p, pinned).ok      # but the pinned key set rejects it
+    assert len(read_pubkeys(pinned)) == 1
+
+
 def test_contract_fields_present(log: Path) -> None:
     for line in log.read_text().splitlines():
         rec = json.loads(line)

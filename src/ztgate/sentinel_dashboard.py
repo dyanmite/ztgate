@@ -99,7 +99,7 @@ def start_dashboard(core, port: int, host: str = "0.0.0.0") -> None:
 
     @app.post("/api/audit/verify")
     async def verify() -> dict:
-        r = verify_log(core.audit.path, core.audit.pubkey_b64)
+        r = verify_log(core.audit.path)
         return {"ok": r.ok, "records": r.records, "summary": r.summary(), "findings": [f.__dict__ for f in r.findings[:50]]}
 
     @app.post("/api/trust/release")

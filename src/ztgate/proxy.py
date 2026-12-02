@@ -470,7 +470,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @api.post("/api/audit/verify")
     async def audit_verify() -> dict:
-        r = verify_log(core.audit.path, core.audit.pubkey_b64)
+        r = verify_log(core.audit.path)
         return {"ok": r.ok, "records": r.records, "summary": r.summary(),
                 "findings": [f.__dict__ for f in r.findings[:50]]}
 

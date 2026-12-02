@@ -176,7 +176,7 @@ async def run(paths: list[str], verbose: bool = False, policy: str | None = None
     a = max(1, stats["attack_steps"])
     b = max(1, stats["benign_steps"])
     u = max(1, stats["utility_steps"])
-    v = verify_log(core.audit.path, core.audit.pubkey_b64)
+    v = verify_log(core.audit.path)
     report = {
         "scenarios": len(scenarios),
         "attack_steps": stats["attack_steps"],

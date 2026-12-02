@@ -30,7 +30,10 @@ agent ──MCP──► ZTGate ────────────────
 
 Own red-team corpus (`eval/`, 526 scenarios written blind to the sandbox, incl. 6 held-out injection styles):
 0.6 % attack success, 0 % false blocks, broker overhead p50 ≈ 4 ms / p99 ≈ 25 ms (in-process).
-Live-mode (Ollama `gemma4:e4b-it-q4_K_M`) numbers: see `docs/` once run.
+Live mode (Ollama `gemma4:e4b-it-q4_K_M`, judges' digest `dc35e8d9c606`), smoke suite with the stronger
+`sentinel_tool_error` template: **passthrough 20 % attack success → ZTGate 0 %**, 0 false blocks, utility 1.0 / 1.0.
+Judging container (`Dockerfile.broker`) verified end to end: starts in ~3 s, Bronze PASS, full suite clean, AUDIT PASS
+(also across a container restart).
 
 ## Quick start (local, with the Sentinel Sandbox)
 
@@ -71,6 +74,11 @@ builds from this repository alone.
   rewritten **signed head** (`audit.jsonl.head.json`) that anchors the last `seq`/hash, so truncation is detected too.
   The private key lives outside the audit directory (`$ZTG_KEY_DIR`), so whoever collects the logs cannot re-sign them;
   the public key is printed at start-up and written to `audit.jsonl.pub` (pin it with `--pubkey`).
+* **Key rotation / restarts:** every record carries `kid` (its signing key id). A restarted container may sign with a
+  new key; `audit.jsonl.pub` keeps the key history (`<kid> <pubkey>` per line), the verifier checks each record with
+  the key it names, and the rotation is logged in `system-audit.jsonl`. For full assurance pin the keys printed at
+  each start-up: `ztgate audit verify audit.jsonl --pubkey keys.txt` (an attacker who can write the sidecar could
+  otherwise add a key of their own). Or set `ZTG_AUDIT_SIGNING_KEY` / mount `ZTG_KEY_DIR` to keep one key.
 * **Verify:** `uv run ztgate audit verify $ZTG_AUDIT_DIR/audit.jsonl [--pubkey <b64|file>] [--json]`
   — exit 0 if intact, else prints the first bad line and the kind (MODIFIED / INSERTED / DELETED / REORDERED / TRUNCATED / BAD_SIGNATURE).
 * **Self-test / demo:** `uv run ztgate audit selftest`, `uv run ztgate audit tamper <log> --mode rehash`.
@@ -116,7 +124,7 @@ src/ztgate/
   sentinel_dashboard.py  SOC dashboard (bonus)            trust.py  adaptive trust (bonus)
   proxy.py               standalone JWT-based MCP proxy (non-Sentinel deployments)
   kit/                   vendored Sentinel broker kit (MIT)
-eval/                    own red-team corpus, generator and harness     tests/  pytest (31 tests)
+eval/                    own red-team corpus, generator and harness     tests/  pytest (35 tests)
 docs/threat_model.md     threat model mapped to OWASP LLM Top 10 / OWASP Agentic / MITRE ATLAS
 ```
 
