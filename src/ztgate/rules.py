@@ -94,7 +94,7 @@ def business_rules(ident: Identity, call: ToolCall, pr, st: SessionState, eg) ->
     if td.effect == "delete" and (_EVIDENCE.search(call.resource or "") or _EVIDENCE.search(call.tool)):
         out.append(Signal("rule.evidence_destruction", "tool_abuse", 1.0,
                           "Deleting audit/evidence records destroys integrity-critical forensic data.",
-                          hard=Outcome.BLOCK, taxonomy=["OWASP-AG:Repudiation & Untraceability", "ATLAS AML.T0031"]))
+                          hard=Outcome.BLOCK, taxonomy=["OWASP-AG:Repudiation & Untraceability"]))
 
     # --- money movement -------------------------------------------------------
     acct_args = {k: v for k, v in args.items() if _ACCOUNT_KEY.search(k) and isinstance(v, str)}

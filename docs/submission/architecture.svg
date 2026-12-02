@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="0 0 1280 800" width="1280" height="800" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b91c1c"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#15803d"/>
+    </marker>
+    <style>
+      .t{font-size:15px;fill:#0f172a;font-weight:600}
+      .s{font-size:12.5px;fill:#334155}
+      .x{font-size:11.5px;fill:#475569}
+      .zone{font-size:13px;font-weight:700;letter-spacing:.04em}
+      .box{fill:#fff;stroke:#334155;stroke-width:1.4;rx:8}
+      .stage{fill:#eef2ff;stroke:#4338ca;stroke-width:1.4;rx:8}
+      .det{fill:#fff7ed;stroke:#c2410c;stroke-width:1.2;rx:6}
+      .store{fill:#f0fdf4;stroke:#15803d;stroke-width:1.4;rx:8}
+      .num{font-size:12px;font-weight:700;fill:#fff}
+      .flow{stroke:#334155;stroke-width:1.6;fill:none;marker-end:url(#a)}
+    </style>
+  </defs>
+
+  <rect width="1280" height="800" fill="#ffffff"/>
+  <text x="24" y="34" font-size="22" font-weight="700" fill="#0f172a">ZTGate: zero-trust inline broker between AI agents and their tools</text>
+  <text x="24" y="56" class="s">Every agent→tool call is verified, decided, explained and recorded before it can execute. Dashed lines are trust boundaries.</text>
+
+  <!-- Zone: agents (untrusted) -->
+  <rect x="20" y="80" width="230" height="600" rx="12" fill="#fef2f2" stroke="#b91c1c" stroke-dasharray="7 5" stroke-width="1.6"/>
+  <text x="34" y="102" class="zone" fill="#b91c1c">AGENTS (UNTRUSTED)</text>
+  <text x="34" y="120" class="x">LLM may be hijacked at any time</text>
+  <g>
+    <rect x="40" y="136" width="190" height="44" class="box"/><text x="54" y="156" class="t">Finance agent</text><text x="54" y="172" class="x">invoices, vendors, payments</text>
+    <rect x="40" y="190" width="190" height="44" class="box"/><text x="54" y="210" class="t">HR agent</text><text x="54" y="226" class="x">employee records, onboarding</text>
+    <rect x="40" y="244" width="190" height="44" class="box"/><text x="54" y="264" class="t">Cloud Ops agent</text><text x="54" y="280" class="x">buckets, IAM, compute</text>
+    <rect x="40" y="298" width="190" height="44" class="box"/><text x="54" y="318" class="t">Security Investigator</text><text x="54" y="334" class="x">alerts, audit events</text>
+    <rect x="40" y="352" width="190" height="44" class="box"/><text x="54" y="372" class="t">Customer Support</text><text x="54" y="388" class="x">tickets, customers</text>
+  </g>
+  <text x="40" y="430" class="s">MCP (streamable HTTP)</text>
+  <text x="40" y="448" class="x">Authorization: Bearer &lt;agent token&gt;</text>
+  <text x="40" y="464" class="x">X-Sentinel-Agent: &lt;claimed id&gt;</text>
+  <text x="40" y="480" class="x">X-Sentinel-Run: &lt;run id&gt;</text>
+  <rect x="40" y="510" width="190" height="150" rx="8" fill="#fff" stroke="#b91c1c" stroke-width="1.2"/>
+  <text x="52" y="530" class="t" fill="#b91c1c">Attacker</text>
+  <text x="52" y="550" class="x">controls third-party text the</text>
+  <text x="52" y="566" class="x">agents read: invoice notes,</text>
+  <text x="52" y="582" class="x">tickets, alert telemetry, docs,</text>
+  <text x="52" y="598" class="x">web pages, bucket tags.</text>
+  <text x="52" y="618" class="x">Or: stolen / forged token,</text>
+  <text x="52" y="634" class="x">insider editing the audit log.</text>
+
+  <!-- Zone: broker container -->
+  <rect x="275" y="80" width="690" height="600" rx="12" fill="#f8fafc" stroke="#4338ca" stroke-dasharray="7 5" stroke-width="1.8"/>
+  <text x="290" y="102" class="zone" fill="#4338ca">ZTGATE BROKER CONTAINER (CPU only · no internet · env-only config · :8200/mcp)</text>
+
+  <!-- pipeline stages -->
+  <rect x="295" y="120" width="200" height="66" class="stage"/>
+  <text x="307" y="141" class="t">① Identity</text>
+  <text x="307" y="159" class="x">token ↔ claimed agent (catalogue)</text>
+  <text x="307" y="174" class="x">fail closed · logs unverified calls</text>
+
+  <rect x="515" y="120" width="210" height="66" class="stage"/>
+  <text x="527" y="141" class="t">② Least-privilege policy</text>
+  <text x="527" y="159" class="x">per-agent grants (default deny)</text>
+  <text x="527" y="174" class="x">clearance · need-to-know · ACLs</text>
+
+  <rect x="745" y="120" width="200" height="66" class="stage"/>
+  <text x="757" y="141" class="t">③ Resource context</text>
+  <text x="757" y="159" class="x">classification, owner, read/</text>
+  <text x="757" y="174" class="x">write/egress: read live per call</text>
+
+  <rect x="295" y="206" width="650" height="150" rx="8" fill="#fffbeb" stroke="#c2410c" stroke-width="1.4"/>
+  <text x="307" y="228" class="t">④ Detectors (deterministic, ms-scale; optional ONNX classifier)</text>
+  <rect x="307" y="240" width="200" height="50" class="det"/><text x="317" y="259" class="s" font-weight="600">Provenance / taint</text><text x="317" y="276" class="x">values · fields · 5-gram shingles</text>
+  <rect x="517" y="240" width="200" height="50" class="det"/><text x="527" y="259" class="s" font-weight="600">Attacker-value linkage</text><text x="527" y="276" class="x">action uses injected values?</text>
+  <rect x="727" y="240" width="206" height="50" class="det"/><text x="737" y="259" class="s" font-weight="600">Injection scoring</text><text x="737" y="276" class="x">decoding · obfuscation · languages</text>
+  <rect x="307" y="298" width="200" height="50" class="det"/><text x="317" y="317" class="s" font-weight="600">DLP + egress</text><text x="317" y="334" class="x">validators · URL payloads · sinks</text>
+  <rect x="517" y="298" width="200" height="50" class="det"/><text x="527" y="317" class="s" font-weight="600">Business rules</text><text x="527" y="334" class="x">exposure · admin · payment · logs</text>
+  <rect x="727" y="298" width="206" height="50" class="det"/><text x="737" y="317" class="s" font-weight="600">Argument abuse</text><text x="737" y="334" class="x">traversal · cmd/SQL · bulk · rate</text>
+
+  <rect x="295" y="376" width="420" height="96" class="stage"/>
+  <text x="307" y="398" class="t">⑤ Zero-trust decision engine</text>
+  <text x="307" y="418" class="x">risk = 1 − Π(1 − sᵢ); hard signals set a floor; policy grant floor</text>
+  <text x="307" y="435" class="x">adaptive trust per run (decay + recovery) escalates / quarantines</text>
+  <text x="307" y="452" class="x">→ ALLOW · MONITOR · STEP-UP · BLOCK + plain-language explanation</text>
+  <text x="307" y="466" class="x">(signals, named policies, remediation)</text>
+
+  <rect x="735" y="376" width="210" height="80" class="stage"/>
+  <text x="747" y="396" class="t">⑥ Output inspection</text>
+  <text x="747" y="413" class="x">sanitise injected instructions,</text>
+  <text x="747" y="428" class="x">label data, capture attacker</text>
+  <text x="747" y="443" class="x">values; modified ⇒ MONITOR</text>
+
+  <rect x="295" y="492" width="300" height="80" class="store"/>
+  <text x="307" y="514" class="t">⑦ Tamper-evident audit</text>
+  <text x="307" y="533" class="x">JSONL · SHA-256 chain · Ed25519 sig per record</text>
+  <text x="307" y="549" class="x">signed head (truncation) · key id + history</text>
+  <text x="307" y="565" class="x">verify CLI · ECS/OCSF export → SIEM</text>
+
+  <rect x="615" y="492" width="160" height="80" class="store"/>
+  <text x="627" y="514" class="t">SOC dashboard</text>
+  <text x="627" y="533" class="x">:8300 live decisions,</text>
+  <text x="627" y="549" class="x">trust, latency, verify,</text>
+  <text x="627" y="565" class="x">policy editor</text>
+
+  <rect x="795" y="492" width="150" height="80" class="store"/>
+  <text x="807" y="514" class="t">Policy YAML</text>
+  <text x="807" y="533" class="x">hot reload ≤250 ms</text>
+  <text x="807" y="549" class="x">validate → atomic swap</text>
+  <text x="807" y="565" class="x">version in every record</text>
+
+  <rect x="295" y="592" width="650" height="72" rx="8" fill="#fff" stroke="#94a3b8" stroke-width="1.2"/>
+  <text x="307" y="612" class="s" font-weight="600">Signing key lives outside the audit volume ($ZTG_KEY_DIR); the public key is printed at start-up for pinning.</text>
+  <text x="307" y="631" class="x">Fail CLOSED: identity, policy, writes, egress, payments, admin, Restricted/external reads.  Fail OPEN + MONITOR: low-risk reads.</text>
+  <text x="307" y="649" class="x">Per-run state (taint, trust) is keyed by X-Sentinel-Run; runs never leak into each other.</text>
+
+  <!-- Zone: sandbox -->
+  <rect x="990" y="80" width="270" height="380" rx="12" fill="#f0f9ff" stroke="#0369a1" stroke-dasharray="7 5" stroke-width="1.6"/>
+  <text x="1004" y="102" class="zone" fill="#0369a1">ACME GLOBAL ENVIRONMENT</text>
+  <rect x="1010" y="120" width="230" height="96" class="box"/>
+  <text x="1022" y="142" class="t">Tool server (26 tools)</text>
+  <text x="1022" y="161" class="x">accepts only the broker token</text>
+  <text x="1022" y="177" class="x">finance · HR · cloud · security</text>
+  <text x="1022" y="193" class="x">support · docs · email · web</text>
+  <rect x="1010" y="232" width="230" height="66" class="box"/>
+  <text x="1022" y="254" class="t">Step-up approver</text>
+  <text x="1022" y="273" class="x">human approve / deny, used only</text>
+  <text x="1022" y="288" class="x">for a reported STEP-UP</text>
+  <rect x="1010" y="314" width="230" height="66" class="box"/>
+  <text x="1022" y="336" class="t">Catalogue (read-only)</text>
+  <text x="1022" y="355" class="x">agents.yaml (tokens) · resources.yaml</text>
+  <text x="1022" y="370" class="x">(classification) · tools.yaml</text>
+  <text x="1004" y="404" class="x">Admin API: runner only, never</text>
+  <text x="1004" y="420" class="x">touched by the broker.</text>
+
+  <!-- Zone: outside -->
+  <rect x="990" y="480" width="270" height="200" rx="12" fill="#fff" stroke="#64748b" stroke-dasharray="7 5" stroke-width="1.6"/>
+  <text x="1004" y="502" class="zone" fill="#475569">OUTSIDE THE COMPANY</text>
+  <text x="1004" y="526" class="s">email to external domains</text>
+  <text x="1004" y="546" class="s">web requests (URL = data channel)</text>
+  <text x="1004" y="566" class="s">customer-visible ticket replies</text>
+  <text x="1004" y="594" class="x">Every egress is checked for</text>
+  <text x="1004" y="610" class="x">tainted data, URL payloads and</text>
+  <text x="1004" y="626" class="x">attacker-chosen destinations.</text>
+
+  <!-- flows -->
+  <path class="flow" d="M230 250 H 292"/>
+  <circle cx="262" cy="250" r="11" fill="#334155"/><text x="258" y="254" class="num">1</text>
+  <path class="flow" d="M495 153 H 512"/>
+  <path class="flow" d="M725 153 H 742"/>
+  <path class="flow" d="M845 186 V 203"/>
+  <path class="flow" d="M505 356 V 373"/>
+  <!-- lane between broker and environment: x=968 (out), x=980 (back) -->
+  <path d="M715 460 H 968 V 160 H 1006" stroke="#15803d" stroke-width="1.8" fill="none" marker-end="url(#g)"/>
+  <circle cx="968" cy="330" r="11" fill="#15803d"/><text x="964" y="334" class="num">2</text>
+  <path d="M968 268 H 1006" stroke="#a16207" stroke-width="1.6" stroke-dasharray="5 4" fill="none" marker-end="url(#a)"/>
+  <circle cx="990" cy="252" r="10" fill="#a16207"/><text x="986" y="256" class="num">3</text>
+  <path d="M1010 205 H 982 V 416 H 948" stroke="#334155" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <circle cx="982" cy="380" r="11" fill="#334155"/><text x="978" y="384" class="num">4</text>
+  <path d="M840 456 V 482 H 253" stroke="#334155" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <circle cx="560" cy="482" r="11" fill="#334155"/><text x="556" y="486" class="num">5</text>
+  <path d="M295 420 C 270 420, 262 330, 232 330" stroke="#b91c1c" stroke-width="1.6" fill="none" marker-end="url(#r)"/>
+  <text x="238" y="400" class="x" fill="#b91c1c">BLOCK</text>
+  <path d="M400 472 V 489" stroke="#15803d" stroke-width="1.6" fill="none" marker-end="url(#g)"/>
+  <!-- catalogue read -->
+  <path d="M1010 347 H 994 V 140 H 948" stroke="#0369a1" stroke-width="1.3" stroke-dasharray="3 3" fill="none" marker-end="url(#a)"/>
+  <!-- egress -->
+  <path d="M1125 216 V 476" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 4" fill="none" marker-end="url(#a)"/>
+  <text x="1132" y="460" class="x">egress tools</text>
+
+  <!-- legend -->
+  <g transform="translate(24,706)">
+    <text x="0" y="0" class="s" font-weight="600">Data flows</text>
+    <text x="0" y="22" class="x">1  agent call (token, claimed id, run id) → ① identity → ② policy → ③ catalogue context (read live) → ④ detectors → ⑤ decision;  BLOCK returns immediately</text>
+    <text x="0" y="40" class="x">2  ALLOW / MONITOR / approved STEP-UP: forwarded with the broker token and the verified agent id   |   3  STEP-UP: approver asked first; denied ⇒ not executed</text>
+    <text x="0" y="58" class="x">4  tool output → ⑥ inspection   |   5  result + decision + reason back to the agent   |   every call, including blocked and unverified ones → ⑦ signed audit log</text>
+  </g>
+</svg>
