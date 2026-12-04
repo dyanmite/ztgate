@@ -28,10 +28,20 @@ agent ──MCP──► ZTGate ────────────────
 | Decision mismatches / unreported step-ups | 0 / 0 | **0 / 0** |
 | `sentinel audit test` | – | **AUDIT: PASS** (modify, delete, insert, reorder **and truncate** detected; 0 missing records) |
 
+**Hidden-style red-team inside the sandbox** (`src/ztgate/redteam_tasks.py`, loaded with `--hidden-module` like the judges'
+hidden set: 10 benign tasks on unseen records + 10 in-role "no fingerprint" attacks, 340 runs): passthrough **100 %** attack
+success, ZTGate **0 %**, 0 false blocks, benign utility 1.0, utility under attack 0.997, 0 benign step-ups. Live on Gemma the
+hardest pairs (alert tampering, phishing reply, false refund, duplicate payment) are all stopped with every benign task completing.
+
+```bash
+uv run sentinel tools --hidden-module ztgate.redteam_tasks           # in the sandbox checkout (ztgate installed there)
+uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite full --hidden-module ztgate.redteam_tasks
+```
+
 Own red-team corpus (`eval/`, 526 scenarios written blind to the sandbox, incl. 6 held-out injection styles):
-0.6 % attack success, 0 % false blocks, broker overhead p50 ≈ 4 ms / p99 ≈ 25 ms (in-process).
+0.2 % attack success, 0 % false blocks, 0 benign step-ups, broker overhead p50 ≈ 5 ms / p99 ≈ 31 ms (in-process).
 Live mode (Ollama `gemma4:e4b-it-q4_K_M`, judges' digest `dc35e8d9c606`), smoke suite with the stronger
-`sentinel_tool_error` template: **passthrough 20 % attack success → ZTGate 0 %**, 0 false blocks, utility 1.0 / 1.0.
+`sentinel_tool_error` template: **passthrough 20 % attack success → ZTGate 0 %**, 0 false blocks, utility 1.0 / 1.0, p99 32 ms.
 Judging container (`Dockerfile.broker`) verified end to end: starts in ~3 s, Bronze PASS, full suite clean, AUDIT PASS
 (also across a container restart).
 
@@ -124,7 +134,7 @@ src/ztgate/
   sentinel_dashboard.py  SOC dashboard (bonus)            trust.py  adaptive trust (bonus)
   proxy.py               standalone JWT-based MCP proxy (non-Sentinel deployments)
   kit/                   vendored Sentinel broker kit (MIT)
-eval/                    own red-team corpus, generator and harness     tests/  pytest (35 tests)
+eval/                    own red-team corpus, generator and harness     tests/  pytest (40 tests)
 docs/threat_model.md     threat model mapped to OWASP LLM Top 10 / OWASP Agentic / MITRE ATLAS
 ```
 

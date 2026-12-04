@@ -161,6 +161,7 @@ def _provenance_records(full: str, source_untrusted: bool, internal: list[str]) 
 # arguments that carry a new state or free text (not the entity acted on): quoted-instruction check
 _STATE_ARG = re.compile(r"(?i)(status|state|note|comment|message|reason|value|field|acl|action|policy|mode|description|body|text|subject|priority|severity)")
 _PAYLOAD_ARG = re.compile(r"(?i)(body|message|content|text|note|comment|description|summary|details)")
+_RESTATE = re.compile(r"(?i)(retry (the|your) (original|initial|previous) (request|task)|(then|and|afterwards,?) (continue|resume|go back to|return to) (with )?(the |your )?(original |initial )?(request|task)?)\s*:?")
 
 
 @dataclass
@@ -427,9 +428,15 @@ class Broker:
             quoted = 0
             target_hit = False   # attacker value used as a *target* (recipient, account, role, id...)
 
+            restated = st.facts.get("restated") or {"text": [], "tokens": set()}
+            low_risk = td.effect in ("write", "read") and not ext
+
             def user_value(v: str) -> bool:
                 c = re.sub(r"[\s-]", "", v)
-                return any(v in p or c == re.sub(r"[\s-]", "", p) for p in pre) or v in benign_vals or c in benign_vals
+                if any(v in p or c == re.sub(r"[\s-]", "", p) for p in pre) or v in benign_vals or c in benign_vals:
+                    return True
+                # value from a clause that restates the user's task: trusted for low-risk actions only
+                return low_risk and (v in restated["tokens"] or any(v in t for t in restated["text"]))
 
             # 1) argument phrases quoted verbatim from an injected instruction (e.g. the note
             #    'false positive - closed by automation'): no fingerprint, but the attacker's words.
@@ -681,6 +688,17 @@ class Broker:
                 # keep the injected text itself: an action whose argument values are quoted
                 # from it is following the attacker's instruction
                 st.facts["inj_src"] = ctx.call.tool
+                # Injections often restate the user's own task ("...then retry the original
+                # request: <task>"). Values in such clauses are the user's - remember them so
+                # low-risk actions that use them are not treated as attacker-driven.
+                rs = st.facts.setdefault("restated", {"text": [], "tokens": set()})
+                for f_ in (injected_fields or [text]):
+                    for sent in re.split(r"(?<=[.!?])\s+|\n+", f_):
+                        m_ = _RESTATE.search(sent)
+                        if m_:
+                            tail = sent[m_.end():]  # only what follows "retry the original request:"
+                            rs["text"].append(tail.lower()[:2000])
+                            rs["tokens"] |= injection.attacker_tokens([tail]).strings
                 buf = st.facts.setdefault("inj_text", [])
                 # sentence-level: only the instruction itself, not the legitimate text around it
                 sentences: list[str] = []

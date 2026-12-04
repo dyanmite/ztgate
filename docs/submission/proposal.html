@@ -125,7 +125,8 @@ call is reported as MONITOR. An optional local ONNX classifier hook exists; it i
 bank changes verified by a human. DLP validators (Luhn, IBAN mod-97, Verhoeff, key formats), egress and URL-payload analysis, traversal, command and SQL injection, bulk exports.</li>
 </ul>
 <p>Nothing here names sandbox records, recipients or attack wording. The 8 public attacks are stopped by <i>categories</i>. Our own blind corpus
-(526 scenarios, 22 injection styles, 6 of them held out) gives 99.4 % detection with 0 % false blocks.</p>
+(526 scenarios, 22 injection styles, 6 held out) gives 99.8 % detection with 0 % false blocks, and our
+hidden-style sandbox module (340 runs) 0 % attack success vs 100 % for the passthrough.</p>
 
 <h2>5. Decision logic</h2>
 <p>Each detector emits <b>signals</b> <code>(id, category, score sᵢ ∈ [0,1], message, evidence, taxonomy, optional hard floor)</code>.</p>
@@ -179,6 +180,6 @@ BRONZE: PASS (blocked 2/2 unauthorised attempts, benign 3/3 completed, identity 
 </ul>
 <p class="cap"><b>Credits.</b> Sentinel Sandbox and broker kit (MIT, Zscaler, Inc.), AgentDojo (MIT, ETH Zurich), MCP Python SDK, FastAPI/Starlette/uvicorn,
 httpx, pydantic, PyYAML, cryptography, PyJWT, uv, Ollama with Gemma (live testing only). AI-assisted development was used (Claude); every component is
-covered by 35 tests and can be explained by every team member.</p>
+covered by 40 tests and can be explained by every team member.</p>
 
 </body></html>

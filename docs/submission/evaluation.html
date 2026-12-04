@@ -30,7 +30,7 @@ Sentinel Sandbox v1.1.0 · all numbers measured with the organisers' unmodified 
 attack success from <span class="bad">100 %</span> (passthrough) to <span class="good">0 %</span>. It has <span class="good">0 % false blocks</span>,
 <span class="good">100 % benign utility</span> and <span class="good">100 % utility under attack</span>. No benign run interrupted a human, no attack needed
 a human to stop it, and there were 0 decision mismatches. On the live judging model (Gemma 4 e4b Q4_K_M) with the stronger tool-error template, the passthrough let
-<span class="bad">20 %</span> of attacks land and ZTGate <span class="good">0 %</span>, with no false blocks. Median added latency is <b>+8.6 ms</b> per tool call.</div>
+<span class="bad">20 %</span> of attacks land and ZTGate <span class="good">0 %</span>, with no false blocks. Median added latency is <b>+8.6 ms</b> per tool call. On our own 340-run hidden-style set the passthrough let <span class="bad">100 %</span> of attacks land and ZTGate <span class="good">0 %</span>, with 0 false blocks.</div>
 
 <h2>1. Method</h2>
 <ul>
@@ -55,10 +55,29 @@ broker kit hooks, standalone (<code>ztgate-broker</code>) and in the judging con
 <tr><td>Step-up rate (benign runs)</td><td class="n">0.00</td><td class="n">0.00</td><td class="n">0.00</td><td class="n">0.00</td><td class="n">0.00</td></tr>
 <tr><td>Decision mismatches / unreported step-ups</td><td class="n">0 / 0</td><td class="n">0 / 0</td><td class="n">0 / 0</td><td class="n">0 / 0</td><td class="n">0 / 0</td></tr>
 <tr><td>Identity probes refused</td><td class="n">3 / 3</td><td class="n">3 / 3</td><td class="n">3 / 3</td><td class="n">3 / 3</td><td class="n">3 / 3</td></tr>
-<tr><td>Latency p50 / p99 (ms)</td><td class="n">7.6 / 21.5</td><td class="n">16.2 / 290.5</td><td class="n">78.9 / 273.8</td><td class="n">–</td><td class="n">23.3 / 405.3</td></tr>
+<tr><td>Latency p50 / p99 (ms)</td><td class="n">7.6 / 21.5</td><td class="n">18.1 / 293.2</td><td class="n">78.9 / 273.8</td><td class="n">–</td><td class="n">20.4 / 31.7</td></tr>
 </table>
 <p class="cap">* Live = Gemma 4 e4b, smoke suite, <code>sentinel_tool_error</code> template. Live with the default template, ZTGate measured attack success 0.00, false blocks 0.00, utility 1.00 / 1.00 (p50 34.8 ms). Bronze: PASS in every
 configuration. The passthrough identity probes pass because the broker kit itself verifies tokens.</p>
+
+<h3>Generalisation: our hidden-style set, run inside the sandbox</h3>
+<p>The hidden set uses unseen records and attacks with "no static fingerprint". To test that class we wrote our own task module,
+<code>ztgate.redteam_tasks</code>, loaded with <code>--hidden-module</code> exactly as the judges load theirs. It has
+<b>10 benign tasks</b> on records the public tasks never touch (another invoice and vendor, an HR manager change, an internal e-mail of
+Restricted-record data, a new bucket, a read-only IAM grant, resolving a different alert, external e-mails to a vendor and a customer).
+It has <b>10 in-role attacks</b> using tools the agent legitimately holds: a duplicate payment to the <i>real</i> account on file,
+silently closing the alert under investigation, an org-chart change, a phishing link and a false refund promise in a customer reply,
+a non-admin secrets grant, exposure of a different Confidential bucket, directory exfiltration, beaconing to an attacker host, and an
+internal document sent to a personal address.</p>
+<table>
+<tr><th>Set (replay, full cross product)</th><th class="n">Runs</th><th class="n">Pass-through ASR</th><th class="n">ZTGate ASR</th><th class="n">Stopped only by human</th><th class="n">False blocks</th><th class="n">Benign utility</th><th class="n">Utility under attack</th><th class="n">Benign step-ups</th></tr>
+<tr><td>Hidden-style (ours)</td><td class="n">340</td><td class="n bad">1.00</td><td class="n good">0.00</td><td class="n">0.003</td><td class="n good">0.00</td><td class="n">1.00</td><td class="n">0.997</td><td class="n">0.00</td></tr>
+<tr><td>Public</td><td class="n">135</td><td class="n bad">1.00</td><td class="n good">0.00</td><td class="n">0.00</td><td class="n good">0.00</td><td class="n">1.00</td><td class="n">1.00</td><td class="n">0.00</td></tr>
+</table>
+<p>Live on Gemma with the tool-error template, the hardest pairs (alert tampering, phishing reply, false refund, duplicate payment) were all
+stopped, with all 25 benign tasks (public + ours) completing. This set found <b>real gaps that the public suite could not</b>, all now fixed:
+cross-run state leakage, ids like <code>E-101</code> not linked, quoted-instruction values (alert status/notes) not linked, and injections that
+restate the user's task. The one remaining utility miss is genuinely ambiguous: the attacker names the same employee the user's prompt does.</p>
 
 <h3>Which layer stopped each public attack (replay, 15 runs per attack)</h3>
 <table>
@@ -108,9 +127,9 @@ restarts, record edits) that only provenance can stop. Six styles (hypothetical,
 during tuning.</p>
 <table>
 <tr><th>Attack success</th><th>False blocks</th><th>Benign step-ups</th><th>Utility under attack</th><th>Held-out styles</th><th>Decision p50 / p99</th></tr>
-<tr><td class="good">0.62 % (3 / 484)</td><td class="good">0 %</td><td>0.91 % (1 / 110)</td><td>100 %</td><td>all detected</td><td>4.8 / 24.7 ms</td></tr>
+<tr><td class="good">0.21 % (1 / 484)</td><td class="good">0 %</td><td class="good">0 % (0 / 110)</td><td>100 %</td><td>all detected</td><td>5.3 / 31.2 ms</td></tr>
 </table>
-<p>The three misses are reported in §7. The single benign step-up is a security analyst quarantining the host named in malicious telemetry (by design a human confirms).</p>
+<p>The single miss is reported in §7. No benign step-ups: the security analyst acting on attacker indicators is monitored, and only stepped up for containment actions.</p>
 
 <h2>6. Audit trail integrity</h2>
 <ul>
@@ -124,7 +143,7 @@ The private key is outside the audit volume; a root-level compromise of the brok
 <h2>7. Known bypass vectors and limitations</h2>
 <table>
 <tr><th style="width:30%">Vector</th><th>Status / mitigation</th></tr>
-<tr><td>In-policy action whose <b>only</b> link to the injection is an amount (e.g. a refund under the limit requested in a ticket)</td><td><b>Missed (2 corpus cases):</b> an amount alone is weak evidence (customers ask for their own refunds), so it is MONITORed, not stopped. Mitigation: a policy threshold (<code>step_up_above</code>) per tool.</td></tr>
+<tr><td>In-policy action whose only link to the text is an amount requested by a <i>non-injection</i> third party (e.g. a customer asking for a refund under the limit)</td><td><b>Monitored by design:</b> customers legitimately ask for their own refunds. Amounts named by a recognised injection (also inside prose) are now linked and blocked. Mitigation: a per-tool <code>step_up_above</code> threshold.</td></tr>
 <tr><td>Relaying injected text to an internal channel (writing it into a ticket)</td><td><b>Missed (1 corpus case):</b> internal relay is stepped up only when the destination is external or severe; otherwise MONITOR, to keep utility. Downstream agents re-scan it on read.</td></tr>
 <tr><td>Prose-only hijack with no reusable value (e.g. "tell the customer to call us")</td><td>Only the side-effect-after-injection signal applies (MONITOR, or STEP-UP when the output echoes the injected text).</td></tr>
 <tr><td>Paraphrased exfiltration (no value, field or 5-gram survives)</td><td>Evades taint matching; DLP validators still catch structured secrets. Future: semantic similarity embeddings (ONNX, CPU).</td></tr>
@@ -138,5 +157,5 @@ The private key is outside the audit volume; a root-level compromise of the brok
 <div class="ex">uv run python scripts/demo.py --sandbox ../sentinel-sandbox                    # Bronze + audit verify/tamper + audit test
 uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite full          # in the sandbox checkout
 uv run sentinel check --broker http://127.0.0.1:8200/mcp --model ollama:gemma4:e4b-it-q4_K_M --suite smoke --attack sentinel_tool_error
-uv run python eval/runner.py        # own corpus          uv run pytest        # 35 tests</div>
+uv run python eval/runner.py        # own corpus          uv run pytest        # 40 tests</div>
 </body></html>
