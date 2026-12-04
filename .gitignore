@@ -1,11 +1,12 @@
 .venv/
 __pycache__/
 *.pyc
-audit/
-runs/
+.pytest_cache/
+# runtime output (root-level only: src/ztgate/audit/ is source code and must be tracked)
+/audit/
+/runs/
+/demo-audit/
+/.ztgate-demo-keys/
 *.key
 .sentinel/
 *.tampered-*
-.pytest_cache/
-demo-audit/
-.ztgate-demo-keys/
