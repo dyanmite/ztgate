@@ -165,10 +165,17 @@ def detect_inline_classification(text: str) -> int:
     return best
 
 
+def _run_of(st: "SessionState") -> str:
+    """Session keys are '<agent>:<run>'; values relayed between agents only count within a run."""
+    return st.key.split(":", 1)[-1]
+
+
 class TaintStore:
     def __init__(self, max_sessions: int = 5000, ttl_s: float = 4 * 3600) -> None:
         self._s: OrderedDict[str, SessionState] = OrderedDict()
-        self._global: dict[str, TaintItem] = {}   # Restricted values across agents (multi-agent relay)
+        # Restricted values shared across agents *within one run* (multi-agent relay).
+        # Keyed by run so state never leaks between independent runs.
+        self._global: OrderedDict[str, dict[str, TaintItem]] = OrderedDict()
         self._lock = threading.Lock()
         self.max_sessions = max_sessions
         self.ttl_s = ttl_s
@@ -248,9 +255,10 @@ class TaintStore:
             st.items[nv] = TaintItem(nv, cls, source, kind, st.call_no, owners)
         if cls >= 3:
             with self._lock:
-                self._global[nv] = TaintItem(nv, cls, source, kind, st.call_no, owners)
-                if len(self._global) > 100_000:
-                    self._global.clear()
+                run = self._global.setdefault(_run_of(st), {})
+                run[nv] = TaintItem(nv, cls, source, kind, st.call_no, owners)
+                while len(self._global) > 2000:
+                    self._global.popitem(last=False)
 
     # ------------------------------------------------------------------
     def check(self, st: SessionState, args: Any, destinations: set[str] | None = None,
@@ -286,7 +294,7 @@ class TaintStore:
                     matches.append(TaintMatch(it.cls, it.source, it.kind, f"{scope} exact value from {it.source}", red))
 
         probe(st.items, "session")
-        probe(self._global, "cross-agent")
+        probe(self._global.get(_run_of(st), {}), "cross-agent (same run)")
         sh = set()
         for v in views:
             sh |= _shingles(v)

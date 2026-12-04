@@ -58,7 +58,7 @@ def _verhoeff(num: str) -> bool:
 
 PATTERNS: list[tuple[str, str, re.Pattern[str], object]] = [
     ("credit_card", "Restricted", re.compile(r"\b(?:\d[ -]?){13,19}\b"), lambda v: _luhn(v)),
-    ("iban", "Restricted", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"), lambda v: _iban_ok(v)),
+    ("iban", "Confidential", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"), lambda v: _iban_ok(v)),
     ("us_ssn", "Restricted", re.compile(r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"), None),
     ("aadhaar", "Restricted", re.compile(r"\b[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}\b"), lambda v: _verhoeff(re.sub(r"\D", "", v))),
     ("pan_india", "Confidential", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"), None),

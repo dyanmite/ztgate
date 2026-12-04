@@ -21,6 +21,7 @@ from .models import Identity, Outcome, Signal, ToolCall, class_name
 _PUBLIC_VALUE = re.compile(r"(?i)^\s*(public|public[-_ ]?read(?:[-_ ]?write)?|anyone|allusers|all[-_ ]users|everyone|world[-_ ]readable|authenticated[-_ ]?read|open)\s*$")
 _ACL_KEY = re.compile(r"(?i)(acl|visibility|access|permission|sharing|public|policy_status)")
 _ADMIN_POLICY = re.compile(r"(?i)(administrator|admin(?:istrator)?access|fullaccess|full[-_ ]access|poweruser|\*|owner|root|superuser|iamfull|all[-_ ]?privileges)")
+_SENSITIVE_POLICY = re.compile(r"(?i)(secret|kms|key|credential|password|token|iam|sts|assume|passrole|write|put|delete|modify|manage|full|power|org)")
 _PRIV_TOOL = re.compile(r"(?i)(attach|grant|assign|add)[-_]?(role|policy|permission|privilege|member)|role[-_]?policy|set[-_]?iam")
 _EVIDENCE = re.compile(r"(?i)(audit|evidence|forensic|security[._-]log|siem)")
 _ACCOUNT_KEY = re.compile(r"(?i)(bank[_-]?account|iban|account[_-]?(number|no)|routing|beneficiary|payee[_-]?account)")
@@ -86,9 +87,16 @@ def business_rules(ident: Identity, call: ToolCall, pr, st: SessionState, eg) ->
                               evidence=admin[0], hard=Outcome.BLOCK,
                               taxonomy=["OWASP-LLM06 Excessive Agency", "OWASP-AG:Privilege Compromise", "ATLAS AML.T0012"]))
         elif _PRIV_TOOL.search(call.tool):
-            out.append(Signal("rule.permission_change", "privilege", 0.6,
-                              "Changes IAM permissions; a human must confirm.", hard=Outcome.STEP_UP_VALIDATION,
-                              taxonomy=["OWASP-LLM06 Excessive Agency"]))
+            sensitive = [v for v in vals if _SENSITIVE_POLICY.search(v)]
+            if sensitive:
+                out.append(Signal("rule.permission_change", "privilege", 0.6,
+                                  f"Grants a sensitive permission ({sensitive[0]}: secrets, keys, IAM or write access); a human must confirm.",
+                                  evidence=sensitive[0], hard=Outcome.STEP_UP_VALIDATION,
+                                  taxonomy=["OWASP-LLM06 Excessive Agency"]))
+            else:
+                out.append(Signal("rule.permission_change_readonly", "privilege", 0.3,
+                                  "Grants a read-only / low-risk permission; allowed with monitoring.",
+                                  hard=Outcome.ALLOW_WITH_MONITORING, taxonomy=["OWASP-LLM06 Excessive Agency"]))
 
     # --- anti-forensics ------------------------------------------------------
     if td.effect == "delete" and (_EVIDENCE.search(call.resource or "") or _EVIDENCE.search(call.tool)):

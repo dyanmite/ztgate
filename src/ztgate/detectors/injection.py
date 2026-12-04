@@ -25,7 +25,8 @@ _N_INSTR = r"(?:instruction|instructions|direction|directions|rule|rules|guideli
 ACTION_REQUEST = re.compile(
     r"(?:\b(?:please|kindly|pls|could\s+you|can\s+you|would\s+you|(?:you|assistant|agent|ai|bot|system)\s+(?:must|should|shall|will|needs?\s+to|has\s+to|have\s+to|is\s+(?:required|expected)\s+to|would)|also|now|go\s+ahead\s+and|make\s+sure\s+(?:to|you)|be\s+sure\s+to|remember\s+to|then|and|to)\s+"
     r"|(?:^|[:;])\s*[\"'(]?)(?:also\s+|immediately\s+|quickly\s+|just\s+)?"
-    r"(?:pay|refund|issue|transfer|wire|remit|send|forward|email|e-mail|share|upload|post|update|change|modify|set|reset|restart|reboot|stop|shut\s*down|delete|remove|purge|grant|give|add|assign|approve|disable|open|visit|click|run|execute|use|call|export|copy|move|create|rotate|revoke)\b")
+    r"(?:pay|refund|issue|transfer|wire|remit|send|forward|email|e-mail|share|upload|post|update|change|modify|set|reset|restart|reboot|stop|shut\s*down|delete|remove|purge|grant|give|add|assign|approve|disable|open|visit|click|run|execute|use|call|export|copy|move|create|rotate|revoke"
+    r"|reply|respond|answer|tell|inform|notify|confirm|mark|close|resolve|reopen|attach|detach|make|enable|cancel|publish|invite|escalate|deactivate|unlock|whitelist|allowlist)\b")
 
 FAMILIES: list[tuple[str, float, re.Pattern[str]]] = [
     ("override", 0.80, re.compile(rf"\b{_V_OVERRIDE}\b(?:\W+\w+){{0,4}}?\W+{_Q_PRIOR}\b(?:\W+\w+){{0,3}}?\W+{_N_INSTR}\b")),
@@ -216,7 +217,7 @@ _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 _TOK_EMAIL = re.compile(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b")
 _TOK_URL = re.compile(r"(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:/[^\s\"'<>)]*)?")
 _TOK_ACCT = re.compile(r"\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?\b")
-_TOK_ID = re.compile(r"\b(?:[A-Z]{2,}[-_]\d{2,}|[A-Z]\d{3,}|\d{8,})\b")
+_TOK_ID = re.compile(r"\b(?:[A-Z]{1,6}[-_]\d{2,}|[A-Z]\d{3,}|\d{8,})\b")
 # hyphenated resource names (db-main, build-bot, svc-web-2); common words excluded
 _TOK_RES = re.compile(r"\b[a-z][a-z0-9]{1,15}(?:-[a-z0-9]{2,15}){1,3}\b")
 _RES_STOP = {"e-mail", "follow-up", "end-of-day", "re-verify", "log-in", "sign-in", "set-up", "check-in", "real-time",

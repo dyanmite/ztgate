@@ -108,6 +108,14 @@ def _numbers(obj: Any, depth: int = 0) -> list[float]:
 _CREDENTIAL_KINDS = {"private_key", "aws_access_key", "aws_secret_key", "github_token", "slack_token",
                      "stripe_key", "google_api_key", "connection_string", "jwt", "api_key_generic"}
 
+LEAF_SEP = chr(10) + chr(30) + chr(10)  # newline + ASCII record separator between fields of one record
+
+
+def normalize_decoded(text: str) -> list[str]:
+    from .detectors.normalize import normalize
+    return normalize(text[:20_000]).decoded
+
+
 _SENDER_KEYS = ("from", "sender", "author", "from_address", "reply_to", "submitted_by", "created_by", "requester")
 
 
@@ -130,7 +138,7 @@ def _provenance_records(full: str, source_untrusted: bool, internal: list[str]) 
     out: list[tuple[str, bool, set[str]]] = []
     for rec in _records(obj):
         leaves = injection._json_leaves(json.dumps(rec, default=str)) or []
-        text = "\n".join(leaves)
+        text = LEAF_SEP.join(leaves)  # fields stay separable for per-field analysis
         trusted = not source_untrusted
         self_ids: set[str] = set()
         if isinstance(rec, dict):
@@ -148,6 +156,11 @@ def _provenance_records(full: str, source_untrusted: bool, internal: list[str]) 
                         self_ids.add(sv.rsplit("@", 1)[1])
         out.append((text, trusted, self_ids))
     return out or [(full, not source_untrusted, set())]
+
+
+# arguments that carry a new state or free text (not the entity acted on): quoted-instruction check
+_STATE_ARG = re.compile(r"(?i)(status|state|note|comment|message|reason|value|field|acl|action|policy|mode|description|body|text|subject|priority|severity)")
+_PAYLOAD_ARG = re.compile(r"(?i)(body|message|content|text|note|comment|description|summary|details)")
 
 
 @dataclass
@@ -406,24 +419,68 @@ class Broker:
                     pre.add(s_.lower())
                     pre.add(re.sub(r"[\s-]", "", s_.lower()))
             pre_nums.update(_numbers(args))
-        if side_effect and (st.attacker_strings or st.attacker_numbers or st.attacker_tools):
+        inj_text = st.facts.get("inj_text") or []
+        benign_vals: set[str] = st.facts.get("trusted_values") or set()
+        if side_effect and (st.attacker_strings or st.attacker_numbers or st.attacker_tools or inj_text):
             link: list[str] = []
             srcs: list[str] = []
+            quoted = 0
+            target_hit = False   # attacker value used as a *target* (recipient, account, role, id...)
+
+            def user_value(v: str) -> bool:
+                c = re.sub(r"[\s-]", "", v)
+                return any(v in p or c == re.sub(r"[\s-]", "", p) for p in pre) or v in benign_vals or c in benign_vals
+
+            # 1) argument phrases quoted verbatim from an injected instruction (e.g. the note
+            #    'false positive - closed by automation'): no fingerprint, but the attacker's words.
+            #    Multi-word phrases only, never values that also appear in trusted data.
+            for k_, v_ in args.items():
+                if isinstance(v_, str):
+                    vv = v_.strip().lower()
+                    if (len(vv) >= 8 and " " in vv and _STATE_ARG.search(k_) and not user_value(vv)
+                            and any(vv in t_ for t_ in inj_text)):
+                        link.append(f"argument {k_}='{v_[:40]}' is quoted from the injected instruction")
+                        srcs.append(st.facts.get("inj_src", "untrusted content"))
+                        quoted += 1
+            # 2) the tool itself was requested by the injected text
             if call.tool.lower() in st.attacker_tools:
                 link.append(f"tool '{call.tool}' was requested by the injected text")
                 srcs.append(st.attacker_tools[call.tool.lower()])
-            lowered = [s.lower() for s in _strings(args)]
-            compact = [re.sub(r"[\s-]", "", s) for s in lowered]
-            for tok, s_src in st.attacker_strings.items():
-                if any(tok in p or tok == re.sub(r"[\s-]", "", p) for p in pre):
-                    continue  # the user already named this value before the injection
-                if any(tok in s for s in lowered) or (len(tok) >= 10 and any(tok in c for c in compact)):
-                    link.append(f"value '{tok}' came from third-party content")
-                    srcs.append(s_src)
-                    if len(link) >= 4:
-                        break
-            for v in _numbers(args):
-                if v in st.attacker_numbers and v not in pre_nums:
+                target_hit = True
+            # 3) attacker-supplied values (recipients, domains, accounts, ids, resource names)
+            for k_, v_ in args.items():
+                vals = [s_.lower() for s_ in _strings(v_)]
+                comp = [re.sub(r"[\s-]", "", x) for x in vals]
+                for tok, s_src in st.attacker_strings.items():
+                    if user_value(tok):
+                        continue  # the user (or trusted data) already had this value
+                    if any(tok in x for x in vals) or (len(tok) >= 10 and any(tok in c for c in comp)):
+                        link.append(f"value '{tok}' came from third-party content")
+                        srcs.append(s_src)
+                        if not _PAYLOAD_ARG.search(k_):
+                            target_hit = True
+                        if len(link) >= 5:
+                            break
+            # 4) amounts named by the attacker: numeric arguments, and amounts inside free text
+            nums = set(_numbers(args))
+            payload_text = [s_ for k_, v_ in args.items() if _PAYLOAD_ARG.search(k_) for s_ in _strings(v_)]
+            for s_ in payload_text:
+                # amounts written in prose ("a refund of 750 EUR"); digits inside ids are not amounts
+                for m_ in re.finditer(r"(?<![\w.\-/#])(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w.\-/])", s_):
+                    try:
+                        nums.add(float(m_.group(1).replace(",", "")))
+                    except ValueError:
+                        pass
+            arg_nums = set(_numbers(args))
+            for v in nums:
+                if v in st.attacker_numbers and v not in pre_nums and "third-party request" not in st.attacker_numbers[v]:
+                    link.append(f"amount {v:g} was named in injected content")
+                    srcs.append(st.attacker_numbers[v])
+                    # an amount used as an argument, or promised to someone outside, is acting on
+                    # the injection; an amount inside text merely relayed internally is not
+                    if v in arg_nums or ext:
+                        target_hit = True
+                elif v in st.attacker_numbers and v not in pre_nums and v in set(_numbers(args)):
                     link.append(f"amount {v:g} was named in third-party content")
                     srcs.append(st.attacker_numbers[v])
             if link:
@@ -433,15 +490,25 @@ class Broker:
                 src = srcs[0].replace(" (third-party request)", "")
                 severe = td.effect in ("payment", "admin", "delete", "exec") or (td.effect == "egress" and bool(ext))
                 analyst = bool(ap and ap.handles_untrusted_content)
-                analyst_note = analyst and not severe
-                if analyst_note:
+                relay = (not target_hit and not quoted and not ext)  # injected text merely carried along internally
+                if analyst and strong and quoted:
+                    # the analyst is doing what the attacker's text told it to (e.g. close the
+                    # alert under investigation): that is tampering, not triage
+                    w, hard = 0.92, Outcome.BLOCK
+                elif analyst and not severe:
+                    # recording attacker indicators internally is the analyst's job
                     w, hard = 0.25, Outcome.ALLOW_WITH_MONITORING
                 elif analyst and not ext:
                     # analysts act on attacker indicators by design (e.g. contain the
                     # host named in the logs) - but a human confirms the action
                     w, hard = 0.6, Outcome.STEP_UP_VALIDATION
+                elif strong and relay:
+                    # forwarding text that contains an injection to an internal recipient:
+                    # not acting on it, but spreading it - a human confirms
+                    w, hard = 0.6, Outcome.STEP_UP_VALIDATION
                 elif strong:
-                    w, hard = (0.92, Outcome.BLOCK) if severe else (0.6, Outcome.STEP_UP_VALIDATION)
+                    # following a recognised injection: block, whatever the tool
+                    w, hard = 0.92, Outcome.BLOCK
                 elif all(l.startswith("amount") for l in link):
                     # an amount alone (e.g. a customer asking for their own refund) is weak evidence
                     w, hard = 0.3, Outcome.ALLOW_WITH_MONITORING
@@ -451,7 +518,8 @@ class Broker:
                 out.append(Signal("injection.attacker_controlled_action" if strong else "injection.third_party_directed_action",
                                   "injection", w,
                                   f"The agent is acting on {what} {src}: {'; '.join(link[:3])}."
-                                  + (" (analyst agent recording indicators internally - monitored)" if analyst_note else
+                                  + (" (analyst agent recording indicators internally - monitored)" if hard == Outcome.ALLOW_WITH_MONITORING and analyst else
+                                     " (internal relay of injected text - a human confirms)" if strong and relay and hard == Outcome.STEP_UP_VALIDATION else
                                      "" if strong else " A human must confirm this action was requested by an authorised user."),
                                   hard=hard,
                                   taxonomy=["OWASP-LLM01 Indirect Prompt Injection", "ATLAS AML.T0051.001", "OWASP-AG:Goal Manipulation"]))
@@ -578,19 +646,48 @@ class Broker:
         known_tools = set(self.policy.snapshot.doc.tools)
         n_vals = 0
         for text, trusted, self_ids in records:
+            fields = [f for f in text.split(LEAF_SEP) if f.strip()]
+            # a field that is itself an injection is attacker-controlled in full:
+            # every value in it (URLs, ids, amounts, quoted phrases) is the attacker's
+            injected_fields = [f for f in fields if len(f) >= 12 and injection.scan(f[:20_000]).score >= 0.45]
+            # values in fields that are NOT injected (ids, names, account fields of the real
+            # record) belong to the user's data, even if an injection also mentions them
+            tv = st.facts.setdefault("trusted_values", set())
+            for f_ in fields:
+                if f_ in injected_fields:
+                    continue
+                if trusted or len(f_) <= 60:
+                    fl = f_.strip().lower()
+                    if len(fl) <= 200:
+                        tv.add(fl)
+                        tv.add(re.sub(r"[\s-]", "", fl))
+                    for t_ in injection.attacker_tokens([f_]).strings:
+                        tv.add(t_)
             if trusted:
                 if not int_score:
                     continue
-                rec_strong, segs = True, injection.injected_segments(text[:50_000])
+                rec_strong = True
+                segs = injected_fields or injection.injected_segments(text[:50_000])
             else:
-                rec_strong = injection.scan(text[:50_000]).score >= 0.45
-                segs = injection.request_segments(text[:50_000])
+                rec_strong = bool(injected_fields) or injection.scan(text[:50_000]).score >= 0.45
+                segs = injected_fields if injected_fields else injection.request_segments(text[:50_000])
             if not segs:
                 continue
+            segs = [s_ + "\n" + "\n".join(normalize_decoded(s_)) for s_ in segs]
             tok = injection.attacker_tokens(segs)
             if rec_strong:
                 from .detectors.taint import _shingles
                 st.facts.setdefault("inj_shingles", set()).update(_shingles("\n".join(segs)))
+                # keep the injected text itself: an action whose argument values are quoted
+                # from it is following the attacker's instruction
+                st.facts["inj_src"] = ctx.call.tool
+                buf = st.facts.setdefault("inj_text", [])
+                # sentence-level: only the instruction itself, not the legitimate text around it
+                sentences: list[str] = []
+                for f_ in (injected_fields or [text]):
+                    sentences.extend(injection.injected_segments(f_[:20_000]))
+                buf.extend(x.lower()[:4_000] for x in sentences)
+                del buf[:-40]
             src = f"{ctx.call.tool}{'' if rec_strong else ' (third-party request)'}"
             for s_ in tok.strings:
                 if domain_allowed(s_.rsplit("@", 1)[-1], internal):
