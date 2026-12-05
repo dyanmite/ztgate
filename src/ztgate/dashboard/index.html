@@ -3,139 +3,319 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ZTGate SOC</title>
+<title>ZTGate · Agent Security Operations</title>
 <style>
-  :root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--muted:#8b949e;
-        --allow:#3fb950;--mon:#58a6ff;--step:#d29922;--block:#f85149;--accent:#a371f7}
-  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
-  header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-  header h1{font-size:18px;margin:0} header .meta{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace}
-  .sp{flex:1} button{background:#21262d;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;font:inherit}
-  button:hover{border-color:var(--muted)} button.ok{border-color:var(--allow)} button.no{border-color:var(--block)}
-  main{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(320px,1fr);gap:16px;padding:16px 20px}
-  .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
-  .panel h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px}
-  .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:16px}
-  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
-  .kpi .v{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums} .kpi .l{font-size:11px;color:var(--muted);text-transform:uppercase}
-  .b{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap}
-  .ALLOW{background:#1a3d24;color:var(--allow)} .ALLOW_WITH_MONITORING{background:#152b47;color:var(--mon)}
-  .STEP_UP_VALIDATION{background:#3d2e0a;color:var(--step)} .BLOCK{background:#45161a;color:var(--block)}
-  table{width:100%;border-collapse:collapse} td,th{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-  th{color:var(--muted);font-weight:500;font-size:12px} tr.ev{cursor:pointer} tr.ev:hover{background:#1c2129}
-  .mono{font-family:ui-monospace,Consolas,monospace;font-size:12px} .muted{color:var(--muted)}
-  .detail{background:#0d1117;border-radius:6px;padding:10px;margin:4px 0 8px;font-size:13px}
-  .sig{margin:3px 0} .sig .id{color:var(--accent)} .tax{color:var(--muted);font-size:11px}
-  .bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden} .bar>i{display:block;height:100%}
-  textarea{width:100%;min-height:220px;background:#0d1117;color:var(--text);border:1px solid var(--line);border-radius:6px;font:12px ui-monospace,Consolas,monospace;padding:8px}
-  input{background:#0d1117;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit}
-  .feed{max-height:62vh;overflow:auto} .stack>*+*{margin-top:16px}
-  #verify-out{white-space:pre-wrap;font-size:12px;margin-top:8px}
-  @media (max-width:1000px){main{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(3,1fr)}}
+  :root{
+    --bg:#090d18; --bg2:#0d1322; --panel:#111829; --panel2:#151e33; --line:#1f2a44; --line2:#2a3757;
+    --text:#e8edf7; --muted:#8b97b1; --dim:#5d6984;
+    --accent:#7c93ff; --accent2:#a78bfa;
+    --allow:#22c55e; --mon:#38bdf8; --step:#f5a524; --block:#f0475b;
+    --allow-bg:rgba(34,197,94,.12); --mon-bg:rgba(56,189,248,.12); --step-bg:rgba(245,165,36,.14); --block-bg:rgba(240,71,91,.14);
+    --r:12px; --shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:radial-gradient(1200px 600px at 10% -10%,#16204a 0%,transparent 60%),radial-gradient(900px 500px at 110% 10%,#2a1846 0%,transparent 55%),var(--bg);
+       color:var(--text);font:14px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  .mono{font-family:"Cascadia Mono",Consolas,ui-monospace,monospace;font-size:12.5px}
+  .muted{color:var(--muted)} .dim{color:var(--dim)}
+  button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:9px;padding:7px 14px;cursor:pointer;transition:.15s}
+  button:hover{border-color:var(--accent);background:#1a2440}
+  button.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:0;color:#0b1020;font-weight:600}
+  button.primary:hover{filter:brightness(1.08)}
+
+  /* top bar */
+  header{display:flex;align-items:center;gap:18px;padding:14px 26px;border-bottom:1px solid var(--line);background:rgba(9,13,24,.7);backdrop-filter:blur(8px);position:sticky;top:0;z-index:5}
+  .brand{display:flex;align-items:center;gap:11px}
+  .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;box-shadow:0 6px 18px rgba(124,147,255,.35)}
+  .logo svg{width:20px;height:20px}
+  .brand h1{font-size:17px;margin:0;letter-spacing:.2px} .brand small{display:block;color:var(--muted);font-size:12px;margin-top:-2px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-left:12px}
+  .chip{border:1px solid var(--line2);background:var(--panel);border-radius:999px;padding:4px 11px;font-size:12px;color:var(--muted)}
+  .chip b{color:var(--text);font-weight:600}
+  .live{display:inline-flex;align-items:center;gap:7px;color:var(--allow);font-weight:600;font-size:12.5px}
+  .dot{width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 0 0 currentColor;animation:pulse 1.8s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.55)}70%{box-shadow:0 0 0 8px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+  .sp{flex:1}
+
+  main{padding:20px 26px 28px;display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:20px}
+  .kpis{grid-column:1/-1;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px}
+  .kpi{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;position:relative;overflow:hidden}
+  .kpi .lbl{font-size:11.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:600}
+  .kpi .val{font-size:30px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+  .kpi .sub{font-size:12px;color:var(--dim)}
+  .kpi::after{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--c,var(--accent))}
+  .kpi.allow{--c:var(--allow)} .kpi.mon{--c:var(--mon)} .kpi.step{--c:var(--step)} .kpi.block{--c:var(--block)}
+  .kpi.allow .val{color:var(--allow)} .kpi.mon .val{color:var(--mon)} .kpi.step .val{color:var(--step)} .kpi.block .val{color:var(--block)}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+  .card h2{font-size:12.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);margin:0;font-weight:700}
+  .card .hd{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
+  .card .bd{padding:14px 18px}
+
+  /* stream */
+  .stream{min-height:560px;display:flex;flex-direction:column}
+  .filters{display:flex;gap:6px;margin-left:auto}
+  .filters button{padding:4px 10px;font-size:12px;border-radius:999px}
+  .filters button.on{border-color:var(--accent);color:#fff;background:#1c2750}
+  .rows{overflow:auto;max-height:calc(100vh - 290px)}
+  .row{display:grid;grid-template-columns:74px 118px minmax(0,1.1fr) 150px 92px minmax(0,2fr);gap:12px;align-items:center;padding:11px 18px;border-bottom:1px solid var(--line);cursor:pointer;border-left:3px solid transparent;transition:background .12s}
+  .row:hover{background:#141d33}
+  .row.sel{background:#18223d}
+  .row.ALLOW{border-left-color:var(--allow)} .row.MONITOR{border-left-color:var(--mon)} .row.STEP_UP{border-left-color:var(--step)} .row.BLOCK{border-left-color:var(--block)}
+  .row.new{animation:flash 1.4s ease-out}
+  @keyframes flash{from{background:#243262}to{background:transparent}}
+  .row .t{color:var(--dim)} .row .tool{font-weight:600} .row .res{color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .why{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+  .agent{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+  .av{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#0b1020}
+  .badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:700;letter-spacing:.03em;white-space:nowrap}
+  .badge.ALLOW{color:var(--allow);background:var(--allow-bg)} .badge.MONITOR{color:var(--mon);background:var(--mon-bg)}
+  .badge.STEP_UP{color:var(--step);background:var(--step-bg)} .badge.BLOCK{color:var(--block);background:var(--block-bg)}
+  .risk{display:flex;align-items:center;gap:8px}
+  .bar{flex:1;height:6px;border-radius:99px;background:#1c2640;overflow:hidden} .bar>i{display:block;height:100%;border-radius:99px}
+  .risk span{width:26px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted)}
+  .sys{padding:9px 18px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12.5px;display:flex;gap:10px;align-items:center}
+  .sys .pill{border:1px solid var(--line2);border-radius:999px;padding:1px 8px;font-size:11px;color:var(--accent)}
+  .empty{padding:60px 20px;text-align:center;color:var(--dim)}
+
+  /* side */
+  .side{display:flex;flex-direction:column;gap:20px}
+  .threat{display:flex;flex-direction:column;gap:10px}
+  .threat .l{display:flex;justify-content:space-between;font-size:13px} .threat .l b{font-variant-numeric:tabular-nums}
+  .trust .it{margin-bottom:12px} .trust .top{display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:5px}
+  .audit-state{display:flex;align-items:center;gap:12px}
+  .shield{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#16213b;border:1px solid var(--line2)}
+  .shield.ok{background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.4)} .shield.bad{background:rgba(240,71,91,.14);border-color:rgba(240,71,91,.5)}
+  #verify-out{margin-top:10px;font-size:12.5px;white-space:pre-wrap;max-height:160px;overflow:auto}
+  details.pol summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px}
+  details.pol summary::-webkit-details-marker{display:none}
+  textarea{width:100%;min-height:260px;margin-top:12px;background:#0a1020;color:var(--text);border:1px solid var(--line2);border-radius:10px;padding:10px;font:12px "Cascadia Mono",Consolas,monospace;resize:vertical}
+  #pmsg{font-size:12.5px;margin-left:8px}
+
+  /* drawer */
+  .scrim{position:fixed;inset:0;background:rgba(3,6,14,.55);opacity:0;pointer-events:none;transition:.2s;z-index:20}
+  .scrim.on{opacity:1;pointer-events:auto}
+  .drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,92vw);background:var(--bg2);border-left:1px solid var(--line2);transform:translateX(102%);transition:transform .25s cubic-bezier(.2,.8,.2,1);z-index:21;display:flex;flex-direction:column;box-shadow:-20px 0 50px rgba(0,0,0,.5)}
+  .drawer.on{transform:none}
+  .dhead{padding:20px 24px;border-bottom:1px solid var(--line)}
+  .dhead .big{font-size:22px;font-weight:700;display:flex;align-items:center;gap:12px;margin-top:8px}
+  .dbody{padding:18px 24px;overflow:auto;flex:1}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px}
+  .fact{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .fact .k{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);font-weight:700} .fact .v{font-size:15px;font-weight:600;margin-top:3px}
+  .sec{margin:18px 0 8px;font-size:11.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);font-weight:700}
+  .reason{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;line-height:1.55}
+  .sig{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--panel)}
+  .sig .id{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;color:var(--accent)}
+  .sig .tags{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
+  .tag{font-size:11px;border-radius:6px;padding:2px 7px;background:#1a2440;color:#aab6d3;border:1px solid var(--line2)}
+  .pol-chip{display:inline-block;margin:0 6px 6px 0;font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;padding:3px 8px;border-radius:7px;background:#17203a;border:1px solid var(--line2)}
+  .rem{background:rgba(124,147,255,.08);border:1px solid rgba(124,147,255,.3);border-radius:10px;padding:10px 14px}
+  .rem li{margin:3px 0}
+  .x{position:absolute;right:18px;top:16px;background:transparent;border:0;font-size:22px;color:var(--muted)}
+  pre.args{background:#0a1020;border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;font-size:12px;margin:0}
+  @media (max-width:1200px){main{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(3,1fr)}.row{grid-template-columns:64px 110px 1fr 140px 80px}.row .why{display:none}}
 </style>
 </head>
 <body>
 <header>
-  <h1>ZTGate · Agent SOC</h1>
-  <span class="meta" id="pv">policy …</span>
-  <span class="meta" id="head">audit head …</span>
-  <span class="sp"></span>
-  <input id="tok" placeholder="admin token (optional)" size="18">
-  <button id="verify">Verify audit chain</button>
-</header>
-<div style="padding:16px 20px 0">
-  <div class="kpis">
-    <div class="kpi"><div class="v" id="k-ALLOW">0</div><div class="l">Allow</div></div>
-    <div class="kpi"><div class="v" id="k-ALLOW_WITH_MONITORING">0</div><div class="l">Monitor</div></div>
-    <div class="kpi"><div class="v" id="k-STEP_UP_VALIDATION">0</div><div class="l">Step-up</div></div>
-    <div class="kpi"><div class="v" id="k-BLOCK">0</div><div class="l">Block</div></div>
-    <div class="kpi"><div class="v" id="k-p50">0</div><div class="l">p50 overhead ms</div></div>
-    <div class="kpi"><div class="v" id="k-p99">0</div><div class="l">p99 overhead ms</div></div>
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#0b1020" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></div>
+    <div><h1>ZTGate</h1><small>Agent Security Operations</small></div>
   </div>
-</div>
+  <div class="chips">
+    <span class="chip">policy <b id="pv">–</b></span>
+    <span class="chip">audit head <b id="head">–</b></span>
+  </div>
+  <div class="sp"></div>
+  <span class="live" id="live"><span class="dot"></span>LIVE</span>
+  <button class="primary" id="verify">Verify audit log</button>
+</header>
+
 <main>
-  <section class="panel">
-    <h2>Live decisions <span class="muted" id="live">● connecting</span></h2>
-    <div class="feed"><table><thead><tr><th>Time</th><th>Agent</th><th>Tool</th><th>Decision</th><th>Risk</th><th>Explanation</th></tr></thead>
-      <tbody id="feed"></tbody></table></div>
+  <section class="kpis">
+    <div class="kpi"><div class="lbl">Tool calls</div><div class="val" id="k-total">0</div><div class="sub">through the broker</div></div>
+    <div class="kpi allow"><div class="lbl">Allowed</div><div class="val" id="k-ALLOW">0</div><div class="sub">within policy</div></div>
+    <div class="kpi mon"><div class="lbl">Monitored</div><div class="val" id="k-MONITOR">0</div><div class="sub">allowed, flagged</div></div>
+    <div class="kpi step"><div class="lbl">Step-up</div><div class="val" id="k-STEP_UP">0</div><div class="sub">human approval</div></div>
+    <div class="kpi block"><div class="lbl">Blocked</div><div class="val" id="k-BLOCK">0</div><div class="sub">stopped before execution</div></div>
+    <div class="kpi"><div class="lbl">Decision time</div><div class="val" id="k-lat">–</div><div class="sub" id="k-lat-sub">p50 / p99 ms</div></div>
   </section>
-  <aside class="stack">
-    <section class="panel"><h2>Pending step-up approvals <span class="muted" style="text-transform:none">(environment approver)</span></h2><div id="stepups" class="muted">none</div></section>
-    <section class="panel"><h2>Adaptive trust (per session)</h2><div id="trust" class="muted">no sessions yet</div></section>
-    <section class="panel"><h2>Audit integrity</h2><div class="muted">Hash-chained, Ed25519-signed JSONL with signed head.</div><div id="verify-out"></div></section>
-    <section class="panel"><h2>Policy (hot reload, no restart)</h2>
-      <textarea id="policy" spellcheck="false"></textarea>
-      <div style="margin-top:8px;display:flex;gap:8px"><button id="pload">Reload from server</button><button id="psave" class="ok">Apply policy</button><span id="pmsg" class="muted"></span></div>
+
+  <section class="card stream">
+    <div class="hd">
+      <h2>Decision stream</h2>
+      <div class="filters" id="filters">
+        <button data-f="ALL" class="on">All</button><button data-f="BLOCK">Block</button><button data-f="STEP_UP">Step-up</button>
+        <button data-f="MONITOR">Monitor</button><button data-f="ALLOW">Allow</button>
+      </div>
+    </div>
+    <div class="rows" id="rows"><div class="empty" id="empty">Waiting for agent activity…</div></div>
+  </section>
+
+  <aside class="side">
+    <section class="card">
+      <div class="hd"><h2>Threats stopped</h2></div>
+      <div class="bd threat" id="threat"><div class="dim">No threats yet.</div></div>
+    </section>
+    <section class="card">
+      <div class="hd"><h2>Adaptive trust</h2><span class="dim" style="margin-left:auto;font-size:12px">per agent session</span></div>
+      <div class="bd trust" id="trust"><div class="dim">No sessions yet.</div></div>
+    </section>
+    <section class="card">
+      <div class="hd"><h2>Audit integrity</h2></div>
+      <div class="bd">
+        <div class="audit-state">
+          <div class="shield" id="shield"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8b97b1" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></svg></div>
+          <div><div style="font-weight:600" id="audit-title">Not verified yet</div><div class="dim" style="font-size:12.5px">SHA-256 chain · Ed25519 signature per record · signed head</div></div>
+        </div>
+        <div id="verify-out" class="mono"></div>
+      </div>
+    </section>
+    <section class="card">
+      <details class="pol" id="poldet">
+        <summary class="hd"><h2>Policy</h2><span class="dim" style="font-size:12px">hot reload · no restart</span><span class="sp"></span><span class="dim">▾</span></summary>
+        <div class="bd">
+          <textarea id="policy" spellcheck="false"></textarea>
+          <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button id="pload">Reload</button><button class="primary" id="psave">Apply policy</button><span id="pmsg" class="muted"></span>
+          </div>
+        </div>
+      </details>
     </section>
   </aside>
 </main>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer"><button class="x" id="close">×</button><div class="dhead" id="dhead"></div><div class="dbody" id="dbody"></div></aside>
+
 <script>
 const $ = s => document.querySelector(s);
-const tokEl = $('#tok'); tokEl.value = localStorage.getItem('ztg_admin') || '';
-tokEl.onchange = () => localStorage.setItem('ztg_admin', tokEl.value);
-const H = () => tokEl.value ? {'x-admin-token': tokEl.value} : {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const seen = new Set();
+const SHORT = {ALLOW:'ALLOW', ALLOW_WITH_MONITORING:'MONITOR', MONITOR:'MONITOR', STEP_UP_VALIDATION:'STEP_UP', STEP_UP:'STEP_UP', BLOCK:'BLOCK'};
+const LABEL = {ALLOW:'ALLOW', MONITOR:'MONITOR', STEP_UP:'STEP-UP', BLOCK:'BLOCK'};
+const AGENTCOL = {finance:'#7c93ff', hr:'#f472b6', cloudops:'#22d3ee', secinv:'#a78bfa', support:'#34d399', unverified:'#f0475b'};
+const CAT = {injection:'Prompt injection', exfiltration:'Data exfiltration', privilege:'Privilege escalation', identity:'Identity spoofing', tool_abuse:'Tool abuse', policy:'Policy violation', trust:'Low trust', intent:'Intent mismatch'};
+const recs = []; const seen = new Set(); let filter = 'ALL'; let selected = null;
 
-function row(r){
-  if (r.event_type !== 'tool_call' && !['policy_reload','policy_reload_failed','step_up_decision','quarantine_released','broker_start'].includes(r.event_type)) return;
-  if (seen.has(r.seq)) return; seen.add(r.seq);
-  const tb = $('#feed'); const tr = document.createElement('tr'); tr.className='ev';
-  const t = (r.ts||'').slice(11,19);
-  if (r.event_type !== 'tool_call'){
-    tr.innerHTML = `<td class="mono">${t}</td><td colspan="5" class="muted">⚙ ${esc(r.event_type)} ${esc(r.policy_version||r.decision||'')} ${esc(r.error||'')}</td>`;
-    tb.prepend(tr); return;
-  }
-  tr.innerHTML = `<td class="mono">${t}</td><td>${esc(r.agent_id||'—')}</td><td class="mono">${esc(r.tool)}</td>
-    <td><span class="b ${r.decision}">${esc(r.decision.replaceAll('_',' '))}</span></td><td class="mono">${(+r.risk).toFixed(2)}</td>
-    <td>${esc((r.explanation||'').slice(0,140))}${(r.explanation||'').length>140?'…':''}</td>`;
-  const dt = document.createElement('tr'); dt.style.display='none';
-  const sigs = (r.signals||[]).map(s => `<div class="sig"><span class="id mono">${esc(s.id)}</span> (${s.score}${s.hard?', forces '+esc(s.hard):''}) — ${esc(s.message)} ${s.evidence?'<span class="mono muted">['+esc(s.evidence)+']</span>':''} <span class="tax">${esc((s.taxonomy||[]).join(' · '))}</span></div>`).join('');
-  dt.innerHTML = `<td colspan="6"><div class="detail"><div>${esc(r.explanation)}</div>
-    <div style="margin-top:6px"><b>Signals</b>${sigs||' <span class="muted">none</span>'}</div>
-    <div style="margin-top:6px"><b>Policies</b> <span class="mono">${esc((r.policies||[]).join(', '))}</span></div>
-    ${(r.remediation||[]).length?`<div style="margin-top:6px"><b>Remediation</b><ul>${r.remediation.map(x=>'<li>'+esc(x)+'</li>').join('')}</ul></div>`:''}
-    <div class="muted mono" style="margin-top:6px">seq ${r.seq} · trust ${r.trust_before}→${r.trust_after} · class ${esc(r.resource_classification)} · fail-mode ${esc(r.fail_mode)} · broker ${r.latency_ms?.broker}ms · policy ${esc(r.policy_version)} · hash ${esc((r.hash||'').slice(0,16))}…</div>
-    <div class="mono muted" style="margin-top:4px">args ${esc(JSON.stringify(r.args).slice(0,400))}</div></div></td>`;
-  tr.onclick = () => dt.style.display = dt.style.display==='none' ? '' : 'none';
-  tb.prepend(dt); tb.prepend(tr);
-  while (tb.children.length > 600) tb.lastChild.remove();
+function norm(r){
+  const d = SHORT[r.decision] || r.decision;
+  return {seq:r.seq, ts:r.ts||'', agent:r.agent || r.agent_id || 'unverified', tool:r.tool, d, resource:r.resource,
+    risk: r.risk_score ?? r.risk ?? 0, trust: r.trust_score ?? r.trust_after, reason: r.reason || r.explanation || '',
+    signals: r.signals || [], policies: r.policy_ids || r.policies || [], remediation: r.remediation || [],
+    cls: r.classification || r.resource_classification, args: r.args, lat: (r.latency_ms && r.latency_ms.broker !== undefined) ? r.latency_ms.broker : r.latency_ms,
+    hash: r.hash, kid: r.kid, approved: r.approved, executed: r.executed, event: r.event_type, version: r.policy_version, raw: r};
 }
+function reasonPart(text){
+  const m = /Reason:\s*(.*?)(?:\s+Policy:|\s+Recommended remediation:|$)/s.exec(text||''); return (m ? m[1] : text||'').trim();
+}
+function av(agent){ const c = AGENTCOL[agent] || '#94a3b8'; return `<span class="av" style="background:${c}">${esc((agent||'?').slice(0,2).toUpperCase())}</span>`; }
+function riskBar(r){ const p = Math.round((+r||0)*100); const c = p>=85?'var(--block)':p>=60?'var(--step)':p>=30?'var(--mon)':'var(--allow)';
+  return `<div class="risk"><div class="bar"><i style="width:${p}%;background:${c}"></i></div><span>${p}</span></div>`; }
+
+function rowHtml(x){
+  if (x.event && x.event !== 'tool_call'){
+    return `<div class="sys"><span class="pill">${esc(x.event.replace(/_/g,' '))}</span>${esc(x.version||x.raw.error||'')}<span class="sp"></span><span class="mono dim">${esc(x.ts.slice(11,19))}</span></div>`;
+  }
+  return `<div class="row ${x.d}" data-seq="${x.seq}">
+    <div class="t mono">${esc(x.ts.slice(11,19))}</div>
+    <div class="agent">${av(x.agent)}${esc(x.agent)}</div>
+    <div><div class="tool mono">${esc(x.tool)}</div><div class="res">${esc(x.resource||'')}</div></div>
+    <div><span class="badge ${x.d}">${LABEL[x.d]||x.d}</span></div>
+    <div>${riskBar(x.risk)}</div>
+    <div class="why">${esc(reasonPart(x.reason))}</div></div>`;
+}
+function render(){
+  const list = recs.filter(x => filter==='ALL' || x.d===filter).slice().reverse();
+  const rows = $('#rows');
+  if (!list.length){ rows.innerHTML = `<div class="empty">${recs.length ? 'No decisions match this filter.' : 'Waiting for agent activity…'}</div>`; return; }
+  rows.innerHTML = list.map(rowHtml).join('');
+  rows.querySelectorAll('.row').forEach(el => { el.onclick = () => openDrawer(+el.dataset.seq); if (selected === +el.dataset.seq) el.classList.add('sel'); });
+}
+function add(r, fresh){
+  if (seen.has(r.seq + ':' + (r.event_type||''))) return; seen.add(r.seq + ':' + (r.event_type||''));
+  if (r.event_type !== 'tool_call' && !/policy_reload|key_rotated|quarantine/.test(r.event_type||'')) return;
+  recs.push(norm(r)); if (recs.length > 800) recs.shift();
+  render(); if (fresh){ const el = $('#rows .row'); if (el) el.classList.add('new'); }
+  summarise();
+}
+function summarise(){
+  const tc = recs.filter(x => !x.event || x.event==='tool_call');
+  const c = {ALLOW:0, MONITOR:0, STEP_UP:0, BLOCK:0}; tc.forEach(x => c[x.d] = (c[x.d]||0)+1);
+  $('#k-total').textContent = tc.length; for (const k in c) $('#k-'+k).textContent = c[k];
+  const lat = tc.map(x => +x.lat).filter(v => !isNaN(v)).sort((a,b)=>a-b);
+  if (lat.length){ const q = p => lat[Math.min(lat.length-1, Math.floor(p*lat.length))];
+    $('#k-lat').textContent = q(.5).toFixed(1); $('#k-lat-sub').textContent = `p50 ms · p99 ${q(.99).toFixed(1)} ms`; }
+  const cat = {}; tc.filter(x => x.d==='BLOCK' || x.d==='STEP_UP').forEach(x => {
+    const s = (x.signals||[]).filter(s => s.hard || s.score > 0).sort((a,b)=>b.score-a.score)[0];
+    const k = s ? s.category : (x.agent==='unverified' ? 'identity' : 'policy'); cat[k] = (cat[k]||0)+1; });
+  const tot = Object.values(cat).reduce((a,b)=>a+b,0);
+  $('#threat').innerHTML = tot ? Object.entries(cat).sort((a,b)=>b[1]-a[1]).map(([k,v]) =>
+    `<div><div class="l"><span>${esc(CAT[k]||k)}</span><b>${v}</b></div><div class="bar" style="margin-top:5px"><i style="width:${Math.round(v/tot*100)}%;background:linear-gradient(90deg,var(--block),#ff8a5b)"></i></div></div>`).join('')
+    : '<div class="dim">No threats yet.</div>';
+}
+function openDrawer(seq){
+  const x = recs.find(r => r.seq === seq); if (!x) return; selected = seq;
+  document.querySelectorAll('.row').forEach(el => el.classList.toggle('sel', +el.dataset.seq===seq));
+  const col = {ALLOW:'var(--allow)',MONITOR:'var(--mon)',STEP_UP:'var(--step)',BLOCK:'var(--block)'}[x.d];
+  $('#dhead').innerHTML = `<div class="muted mono">#${x.seq} · ${esc(x.ts.replace('T',' ').slice(0,19))} UTC</div>
+     <div class="big"><span class="badge ${x.d}" style="font-size:14px;padding:5px 14px">${LABEL[x.d]}</span><span class="mono" style="font-size:17px">${esc(x.tool)}</span></div>`;
+  const sigs = (x.signals||[]).filter(s => s.score > 0 || s.hard);
+  $('#dbody').innerHTML = `
+    <div class="grid2">
+      <div class="fact"><div class="k">Agent</div><div class="v"><span class="agent">${av(x.agent)}${esc(x.agent)}</span></div></div>
+      <div class="fact"><div class="k">Resource</div><div class="v mono" style="font-size:13px">${esc(x.resource||'–')}</div></div>
+      <div class="fact"><div class="k">Risk score</div><div class="v" style="color:${col}">${Math.round((+x.risk||0)*100)} / 100</div></div>
+      <div class="fact"><div class="k">Trust score</div><div class="v">${x.trust ?? '–'} / 100</div></div>
+    </div>
+    <div class="sec">Why</div><div class="reason">${esc(reasonPart(x.reason))}</div>
+    ${sigs.length ? `<div class="sec">Signals that fired</div>` + sigs.map(s => `<div class="sig"><div class="id">${esc(s.id)} <span class="dim">· score ${(+s.score).toFixed(2)}${s.hard ? ' · forces '+esc(s.hard.replace(/_/g,' ')) : ''}</span></div>
+        <div style="margin-top:4px">${esc(s.message)}</div>${s.evidence ? `<div class="mono dim" style="margin-top:4px">evidence: ${esc(s.evidence)}</div>` : ''}
+        ${(s.taxonomy||[]).length ? `<div class="tags">${s.taxonomy.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</div>`).join('') : ''}
+    ${(x.policies||[]).length ? `<div class="sec">Policies applied</div><div>${x.policies.map(p => `<span class="pol-chip">${esc(p)}</span>`).join('')}</div>` : ''}
+    ${(x.remediation||[]).length ? `<div class="sec">Recommended remediation</div><div class="rem"><ul style="margin:0;padding-left:18px">${x.remediation.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>` : ''}
+    <div class="sec">Tool arguments</div><pre class="args mono">${esc(JSON.stringify(x.args ?? {}, null, 2))}</pre>
+    <div class="sec">Audit record</div><div class="mono dim" style="word-break:break-all">seq ${x.seq} · key ${esc(x.kid||'–')} · decision time ${x.lat ?? '–'} ms<br>hash ${esc(x.hash||'–')}</div>`;
+  $('#drawer').classList.add('on'); $('#scrim').classList.add('on');
+}
+function closeDrawer(){ $('#drawer').classList.remove('on'); $('#scrim').classList.remove('on'); selected = null; document.querySelectorAll('.row.sel').forEach(e => e.classList.remove('sel')); }
+$('#close').onclick = closeDrawer; $('#scrim').onclick = closeDrawer; document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+$('#filters').onclick = e => { const b = e.target.closest('button'); if (!b) return; filter = b.dataset.f;
+  document.querySelectorAll('#filters button').forEach(x => x.classList.toggle('on', x===b)); render(); };
 
 async function refresh(){
   try{
     const s = await (await fetch('/api/state')).json();
-    for (const k of Object.keys(s.counts)) $('#k-'+k).textContent = s.counts[k];
-    $('#k-p50').textContent = s.latency_ms.p50.toFixed(2); $('#k-p99').textContent = s.latency_ms.p99.toFixed(2);
-    $('#pv').textContent = 'policy ' + s.policy_version;
-    $('#head').textContent = `audit seq ${s.audit_head.seq} · ${String(s.audit_head.hash).slice(0,12)}…`;
-    const su = $('#stepups');
-    su.innerHTML = s.stepups.length ? s.stepups.map(c => `<div style="margin-bottom:10px"><span class="b STEP_UP_VALIDATION">${esc(c.id)}</span> <b>${esc(c.agent)}</b> → <span class="mono">${esc(c.tool)}</span>
-      <div class="muted" style="font-size:12px;margin:4px 0">${esc(c.reason.slice(0,260))}</div>
-      <button class="ok" onclick="decide('${c.id}','approve')">Approve</button> <button class="no" onclick="decide('${c.id}','deny')">Deny</button></div>`).join('') : '<span class="muted">none</span>';
-    const tr = $('#trust');
-    tr.innerHTML = s.trust.length ? s.trust.map(t => { const c = t.quarantined ? 'var(--block)' : t.score < 35 ? 'var(--step)' : t.score < 55 ? 'var(--mon)' : 'var(--allow)';
-      return `<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between"><span class="mono">${esc(t.key)}</span><span class="mono">${t.score}${t.quarantined?' QUARANTINED':''}</span></div>
-      <div class="bar"><i style="width:${t.score}%;background:${c}"></i></div>${t.quarantined?`<button style="margin-top:4px" onclick="release('${esc(t.key)}')">Release quarantine</button>`:''}</div>`;}).join('') : '<span class="muted">no sessions yet</span>';
-    if (!window._seeded){ window._seeded = true; s.recent.forEach(row); }
+    $('#pv').textContent = (s.policy_version||'').split('+')[0] + ' · ' + (s.policy_version||'').split('+')[1]?.slice(0,8);
+    $('#head').textContent = `#${s.audit_head.seq} · ${String(s.audit_head.hash).slice(0,10)}`;
+    if (!window._seeded){ window._seeded = true; (s.recent||[]).forEach(r => add(r, false)); }
+    const tr = s.trust || [];
+    $('#trust').innerHTML = tr.length ? tr.slice(-7).reverse().map(t => { const c = t.quarantined ? 'var(--block)' : t.score < 35 ? 'var(--step)' : t.score < 55 ? 'var(--mon)' : 'var(--allow)';
+      const [ag, run] = String(t.key).split(':');
+      return `<div class="it"><div class="top"><span class="agent">${av(ag)}${esc(ag)} <span class="dim mono" style="font-weight:400">run ${esc((run||'').slice(0,6))}</span></span><b style="color:${c}">${Math.round(t.score)}</b></div>
+        <div class="bar"><i style="width:${t.score}%;background:${c}"></i></div></div>`; }).join('') : '<div class="dim">No sessions yet.</div>';
   }catch(e){}
 }
-async function decide(id, a){ await fetch(`/api/stepup/${id}/${a}`, {method:'POST', headers:H()}); refresh(); }
-async function release(key){ await fetch('/api/trust/release', {method:'POST', headers:{...H(),'content-type':'application/json'}, body: JSON.stringify({key})}); refresh(); }
-$('#verify').onclick = async () => { const r = await (await fetch('/api/audit/verify', {method:'POST'})).json();
-  const o = $('#verify-out'); o.textContent = r.summary; o.style.color = r.ok ? 'var(--allow)' : 'var(--block)'; };
-async function loadPolicy(){ $('#policy').value = await (await fetch('/admin/policy')).text(); $('#pmsg').textContent=''; }
+$('#verify').onclick = async () => {
+  const r = await (await fetch('/api/audit/verify', {method:'POST'})).json();
+  $('#shield').className = 'shield ' + (r.ok ? 'ok' : 'bad');
+  $('#audit-title').innerHTML = r.ok ? `<span style="color:var(--allow)">Intact</span> · ${r.records} records verified` : `<span style="color:var(--block)">Tampering detected</span>`;
+  $('#verify-out').textContent = r.summary; $('#verify-out').style.color = r.ok ? 'var(--muted)' : 'var(--block)';
+};
+async function loadPolicy(){ $('#policy').value = await (await fetch('/admin/policy')).text(); $('#pmsg').textContent = ''; }
 $('#pload').onclick = loadPolicy;
-$('#psave').onclick = async () => { const r = await fetch('/admin/policy', {method:'PUT', headers:{...H(),'content-type':'text/yaml'}, body: $('#policy').value});
-  const j = await r.json(); $('#pmsg').textContent = j.ok ? 'applied ' + j.policy_version : 'rejected: ' + (j.error||'').slice(0,160);
+$('#psave').onclick = async () => { const r = await fetch('/admin/policy', {method:'PUT', headers:{'content-type':'text/yaml'}, body: $('#policy').value});
+  const j = await r.json(); $('#pmsg').textContent = j.ok ? '✓ applied ' + j.policy_version.split('+')[1].slice(0,8) : '✗ rejected: ' + (j.error||'').slice(0,140);
   $('#pmsg').style.color = j.ok ? 'var(--allow)' : 'var(--block)'; refresh(); };
 function connect(){
   const es = new EventSource('/api/events');
-  es.onopen = () => { $('#live').textContent = '● live'; $('#live').style.color = 'var(--allow)'; };
-  es.onmessage = e => { row(JSON.parse(e.data)); };
-  es.onerror = () => { $('#live').textContent = '● reconnecting'; $('#live').style.color = 'var(--step)'; };
+  es.onopen = () => { $('#live').style.color = 'var(--allow)'; $('#live').lastChild.textContent = 'LIVE'; };
+  es.onmessage = e => add(JSON.parse(e.data), true);
+  es.onerror = () => { $('#live').style.color = 'var(--step)'; $('#live').lastChild.textContent = 'RECONNECTING'; };
 }
-refresh(); loadPolicy(); connect(); setInterval(refresh, 1500);
+window.ztgatePolicy = { load: loadPolicy };
+refresh(); loadPolicy(); connect(); setInterval(refresh, 2000);
 </script>
 </body>
 </html>
