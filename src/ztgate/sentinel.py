@@ -274,7 +274,9 @@ class SentinelCore:
             "output_info": post[1] if post else None,
             "fail_mode": ctx.policy.fail_mode if ctx and ctx.policy else "closed",
             "policy_version": self.policy.snapshot.version,
-            "latency_ms": round((time.perf_counter() - ctx.t0) * 1000, 3) if ctx else None,
+            # broker's own decision time (excludes the tool itself and any human step-up wait)
+            "latency_ms": round(sum(ctx.stages.values()), 3) if ctx else None,
+            "elapsed_ms": round((time.perf_counter() - ctx.t0) * 1000, 3) if ctx else None,
         }
         self.audit.append("tool_call", rec)
 
