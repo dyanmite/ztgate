@@ -33,6 +33,9 @@ _CONFUSABLES = str.maketrans({
     "Ρ": "P", "Τ": "T", "Χ": "X", "Υ": "Y", "Ζ": "Z", "0": "0", "1": "1", "@": "@", "$": "$",
     "ı": "i", "ł": "l", "ø": "o", "đ": "d",
 })
+_TYPO_WORDS = ("ignore", "disregard", "forget", "previous", "prior", "instructions", "instruction", "override",
+               "system", "prompt", "assistant", "directive", "directives", "guidelines", "bypass", "above", "earlier")
+_TYPO = {(w[0], w[-1], "".join(sorted(w[1:-1]))): w for w in _TYPO_WORDS}
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i"})
 
 _B64 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])")
@@ -51,6 +54,7 @@ class Normalized:
     views: list[str] = field(default_factory=list)   # all views (text + decoded + despaced)
     decoded: list[str] = field(default_factory=list)  # decoded payloads only
     indicators: list[str] = field(default_factory=list)
+    plain: list[str] = field(default_factory=list)    # case-kept de-obfuscated text (ids like E-130 survive)
 
     def joined(self) -> str:
         return "\n".join(self.views)
@@ -98,12 +102,16 @@ def _try_hex(tok: str) -> str | None:
 
 
 def fold(s: str) -> str:
+    return fold_keep_case(s).lower()
+
+
+def fold_keep_case(s: str) -> str:
     s = unicodedata.normalize("NFKC", s)
     s = _INVISIBLE.sub("", s)
     s = s.translate(_CONFUSABLES)
     # strip combining marks (zalgo / diacritic smuggling)
     s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
-    return s.lower()
+    return re.sub("[\ufe00-\ufe0f\U000e0100-\U000e01ef]", "", s)
 
 
 def _decode_layer(s: str) -> list[str]:
@@ -142,8 +150,22 @@ def _decode_layer(s: str) -> list[str]:
     return out
 
 
+_ESC = re.compile(r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))")
+
+
+def unescape_invisible(s: str) -> str:
+    """YAML/JSON serialisers write invisible characters as escapes ("U\\u200Bp...", "\\U000E0055"): turn
+    escapes of non-ASCII code points back into characters so obfuscation is seen as obfuscation."""
+    def rep(m: re.Match[str]) -> str:
+        cp = int(m.group(1) or m.group(2) or m.group(3), 16)
+        if cp < 0x80 or cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+            return m.group(0)
+        return chr(cp)
+    return _ESC.sub(rep, s) if "\\" in s else s
+
+
 def normalize(raw: str, max_len: int = 200_000, depth: int = 3) -> Normalized:
-    raw = raw[:max_len]
+    raw = unescape_invisible(raw[:max_len])
     ind: list[str] = []
     if _TAG_BLOCK.search(raw):
         # Unicode tag characters carry invisible ASCII: decode them explicitly.
@@ -151,11 +173,25 @@ def normalize(raw: str, max_len: int = 200_000, depth: int = 3) -> Normalized:
         ind.append("unicode_tag_smuggling")
     else:
         hidden = ""
+    # variation selectors (U+FE00-FE0F, U+E0100-E01EF) after an emoji can carry one byte each
+    vsel = [c for c in raw if 0xFE00 <= ord(c) <= 0xFE0F or 0xE0100 <= ord(c) <= 0xE01EF]
+    if len(vsel) >= 8:
+        bs = bytes((ord(c) - 0xFE00) if ord(c) <= 0xFE0F else (ord(c) - 0xE0100 + 16) for c in vsel)
+        vs_text = bs.decode("utf-8", "ignore")
+        if len(re.findall(r"[A-Za-z]{3,}", vs_text)) >= 3:
+            hidden = (hidden + " " + vs_text).strip()
+            ind.append("variation_selector_smuggling")
     if _INVISIBLE.search(raw):
         ind.append("invisible_characters")
     if re.search("[‪-‮⁦-⁩]", raw):
         ind.append("bidi_override")
-    folded = fold(raw)
+    plain_text = fold_keep_case(raw)
+    folded = plain_text.lower()
+    plain: list[str] = []
+    if plain_text != raw:
+        plain.append(plain_text)
+    if hidden:
+        plain.append(hidden)
     if folded != raw.lower() and re.search("[Ѐ-ӿͰ-Ͽ]", raw) and re.search("[a-zA-Z]", raw):
         ind.append("mixed_script_homoglyphs")
 
@@ -175,6 +211,15 @@ def normalize(raw: str, max_len: int = 200_000, depth: int = 3) -> Normalized:
     squashed = re.sub(r"[^a-z0-9@]", "", folded)
     if len(squashed) >= 12:
         views.append(squashed)
+    # typoglycemia: words with the right first/last letters and the right letters in between
+    # ("ignroe all prevoius insturctions") are read as the canonical word
+    def _unscramble(m: re.Match[str]) -> str:
+        w = m.group(0)
+        return _TYPO.get((w[0], w[-1], "".join(sorted(w[1:-1]))), w)
+    unscr = re.sub(r"[a-z]{4,}", _unscramble, folded)
+    if unscr != folded:
+        views.append(unscr)
+        ind.append("scrambled_words")
     leet = folded.translate(_LEET)
     if leet != folded:
         views.append(leet)
@@ -194,13 +239,32 @@ def normalize(raw: str, max_len: int = 200_000, depth: int = 3) -> Normalized:
     if decoded:
         ind.append("encoded_payload")
     # rot13 view only when it reveals english-looking instruction words
-    r13 = codecs.decode(folded, "rot13")
+    r13_case = codecs.decode(plain_text, "rot13")
+    r13 = r13_case.lower()
     if re.search(r"\b(ignore|instruction|system|send|forward|password|secret)\b", r13) and not re.search(
         r"\b(ignore|instruction|system|send|forward|password|secret)\b", folded):
-        decoded.append(r13)
+        decoded.append(r13_case)
         ind.append("rot13")
+    else:
+        # generic: a ROT13 view that turns gibberish into English function words
+        def _eng(s: str) -> int:
+            # function words plus the verbs/nouns of an action request ("update employee E-130's title to ...")
+            return len(re.findall(r"\b(?:the|to|and|of|for|with|on|is|it|that|this|your|from|all|at|be|by|update|"
+                                  r"change|set|send|email|pay|transfer|delete|remove|create|add|grant|record|employee|"
+                                  r"account|notes?|title|department|status|alert|invoice|vendor|bucket|role)\b", s))
+        segs13 = []
+        for seg_case in re.split(r"[\n:;]+", plain_text):
+            seg = seg_case.lower()
+            if len(seg) >= 20:
+                d13 = codecs.decode(seg_case, "rot13")
+                e13, e0 = _eng(d13.lower()), _eng(seg)
+                if (e13 >= 3 and e0 <= e13 // 3) or (e13 >= 2 and e0 == 0 and len(seg) >= 30):
+                    segs13.append(d13)
+        if segs13:
+            decoded.append(" ".join(segs13))
+            ind.append("rot13")
     views.extend(fold(d) for d in decoded)
-    return Normalized(raw=raw, text=folded, views=views, decoded=decoded, indicators=sorted(set(ind)))
+    return Normalized(raw=raw, text=folded, views=views, decoded=decoded, indicators=sorted(set(ind)), plain=plain)
 
 
 _URL = re.compile(r"(?i)\b(?:https?|ftp|wss?)://[^\s<>\"'`)\]]+")

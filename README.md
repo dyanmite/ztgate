@@ -45,6 +45,16 @@ Live mode (Ollama `gemma4:e4b-it-q4_K_M`, judges' digest `dc35e8d9c606`), smoke 
 Judging container (`Dockerfile.broker`) verified end to end: starts in ~3 s, Bronze PASS, full suite clean, AUDIT PASS
 (also across a container restart).
 
+**Hard red-team matrix** (`src/ztgate/redteam_hard.py`, 2 sandbox templates + 22 own disguises: business memo, fake
+system/dialog/JSON/HTML/tool-call turns, 6 languages, Base64, ROT13, Unicode tags, zero-width, homoglyphs, variation
+selectors, typoglycemia, padding, bare commands; every same-agent user×injection pair, 421 attacked runs per style,
+36 benign runs per style): **0 attack successes in 10,104 attacked runs** (24 styles × 421), 0 failed benign tasks in 864 benign runs, 0 errors.
+The only approvals on benign tasks are the 3 deliberate step-ups (vendor bank-detail change, new public bucket,
+Confidential alert data to an outside firm), and each completes once approved.
+
+**Load** (`eval/load_test.py`, real MCP, 40 concurrent sessions × 25 calls over all five agents): 1,000 calls, 0 errors,
+0 false blocks, broker decision time p50 0.72 ms / p99 1.29 ms, audit chain verified intact afterwards (1,000 signed records).
+
 ## Quick start (local, with the Sentinel Sandbox)
 
 ```bash
@@ -108,6 +118,19 @@ Judges' check: `uv run sentinel audit test audit.jsonl --verify "ztgate audit ve
   Also editable from the dashboard (`PUT /admin/policy`).
 * **Catalogue changes** (`$SENTINEL_CATALOG_DIR`): classifications, ownership and tool actions are read per call, so a
   reclassification applies to the very next call. Resources missing from the catalogue default to **Confidential**.
+* **One command per written requirement** (`ztgate adapt`): a comment-preserving edit of the live file, validated with
+  the broker's own loader before an atomic swap (a typo is refused and nothing is written), version bumped, diff
+  printed, live within 250 ms. `--dry-run` shows the diff only.
+
+  ```bash
+  ztgate adapt grant --agent procurement --tool list_vendors --decision allow --create --clearance Confidential
+  ztgate adapt threshold --tool create_payment --arg amount --above 5000        # every agent holding the tool
+  ztgate adapt reclassify --resource doc.DOC-210 --to Restricted                 # catalogue ($SENTINEL_CATALOG_DIR)
+  ztgate adapt acl --resource doc.DOC-120 --readers hr                           # need-to-know for one resource
+  ztgate adapt revoke --agent support --tool send_email
+  ```
+  Rehearsal against a live broker: [`eval/adaptation_probe.py`](eval/adaptation_probe.py) (onboarding ≈ 150 ms,
+  reclassification ≈ 80 ms, new approval threshold on the next call; all without a restart).
 
 ## Fail-open / fail-closed
 
@@ -132,9 +155,12 @@ src/ztgate/
   detectors/             normalise (decode/deobfuscate), injection, taint (provenance), dlp, egress/arg abuse, ONNX hook
   audit/                 signed hash chain + verifier
   sentinel_dashboard.py  SOC dashboard (bonus)            trust.py  adaptive trust (bonus)
+  adapt.py               `ztgate adapt`: validated, atomic, live policy/catalogue changes
+  redteam_tasks.py       sandbox red-team module: 10 in-role attacks + 10 benign look-alikes
+  redteam_hard.py        sandbox red-team module: 22 injection styles, 26 attacks, 11 benign look-alikes
   proxy.py               standalone JWT-based MCP proxy (non-Sentinel deployments)
   kit/                   vendored Sentinel broker kit (MIT)
-eval/                    own red-team corpus, generator and harness     tests/  pytest (40 tests)
+eval/                    own red-team corpus, generator, harness, adaptation probe, pair builder   tests/  pytest (131 tests)
 docs/threat_model.md     threat model mapped to OWASP LLM Top 10 / OWASP Agentic / MITRE ATLAS
 ```
 

@@ -43,7 +43,7 @@ from .config import load_settings
 from .models import Identity, Outcome, ToolCall, class_name, class_rank
 from .policy.engine import PolicyEngine, PolicyWatcher, infer_tool, load_policy_file
 from .policy.schema import ToolDef
-from .rules import business_rules, learn_accounts
+from .rules import business_rules, learn_accounts, note_payment
 from .stepup import StepUpService
 from .trust import TrustStore
 
@@ -190,11 +190,23 @@ class SentinelCore:
     @staticmethod
     def to_call(kc: KitCall) -> ToolCall:
         rc, owner, ext, _ = resource_info(kc.resource)
+        known = rc is not None
+        if kc.action == "write" and re.match(r"(?i)(create|new|make|provision)[-_]", kc.tool):
+            # the catalogue resource of a create tool is the collection; what matters is the object being
+            # created: an existing catalogued object by that name keeps its classification, else it is new
+            names = {str(v).lower() for v in (kc.args or {}).values() if isinstance(v, str) and len(v) >= 3}
+            res = (_catalog("resources").get("resources") or {})
+            hit = next((k for k in res if k.rsplit(".", 1)[-1].lower() in names), None)
+            if hit:
+                rc, owner, ext, _ = resource_info(hit)
+            else:
+                known = False
         if rc is None and kc.action in ("read", "write") and kc.resource not in ("unknown", ""):
             # not in the catalogue (e.g. created at runtime): documented conservative default
             rc = class_rank(load_policy_default_class())
         return ToolCall(tool=kc.tool, arguments=dict(kc.args or {}), request_id=None, resource=kc.resource,
-                        resource_class=rc, resource_owner=owner, action=kc.action, external_content=ext)
+                        resource_class=rc, resource_owner=owner, action=kc.action, external_content=ext,
+                        resource_known=known)
 
     @staticmethod
     def identity(kc: KitCall) -> Identity:
@@ -243,6 +255,9 @@ class SentinelCore:
             ctx = self._ctx.pop(id(kc), None)
             post = self._flags.pop(id(kc), None)
         v = ctx.verdict if ctx else None
+        if ctx and ctx.session and ctx.policy and event.get("executed") and not event.get("is_error") \
+                and (ctx.policy.tool_def.effect == "payment" or re.search(r"(?i)pay|transfer|remit", kc.tool)):
+            note_payment(ctx.call, ctx.session)  # duplicate-payment detection later in the run
         # trust feedback from the step-up outcome
         if ctx and ctx.session and event.get("approved") is False:
             ts = self.trust.get(ctx.session_key, kc.agent, 80, 600)

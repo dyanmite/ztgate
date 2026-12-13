@@ -268,6 +268,53 @@ def cmd_stepup(a: argparse.Namespace) -> int:
     return 0 if r.status_code == 200 else 1
 
 
+def cmd_adapt(a: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from . import adapt as ad
+
+    try:
+        if a.sub == "reclassify":
+            cat = Path(a.catalog or os.environ.get("SENTINEL_CATALOG_DIR", ".")) / "resources.yaml"
+            old = cat.read_text(encoding="utf-8")
+            new = ad.reclassify(old, a.resource, a.to)
+            target, version = cat, None
+        else:
+            target = Path(a.policy or os.environ.get("ZTG_POLICY_PATH") or
+                          Path(__file__).parent / "policies" / "sentinel.yaml")
+            old = target.read_text(encoding="utf-8")
+            if a.sub == "grant":
+                val = a.decision
+                if a.step_up_above or a.note:
+                    val = {"decision": a.decision}
+                    if a.step_up_above:
+                        k, _, v = a.step_up_above.partition("=")
+                        val["step_up_above"] = {k: float(v)}
+                    if a.note:
+                        val["note"] = a.note
+                new = ad.set_grant(old, a.agent, a.tool, val, create=a.create, clearance=a.clearance,
+                                   description=a.description, owns=a.owns.split(",") if a.owns else None)
+            elif a.sub == "revoke":
+                new = ad.remove_grant(old, a.agent, a.tool)
+            elif a.sub == "threshold":
+                new, who = ad.set_threshold(old, a.tool, a.arg, a.above, a.agent or None)
+                print(f"threshold applies to: {', '.join(who)}")
+            else:  # acl
+                new = ad.set_acl(old, a.resource, a.readers.split(","), a.note)
+            version = ad.validate_policy_text(new)
+    except (ad.AdaptError, OSError, ValueError) as e:
+        print(f"REFUSED: {e}")
+        return 1
+    print(ad.diff(old, new, target.name) or "(no change)")
+    if a.dry_run:
+        print("dry run: nothing written")
+        return 0
+    ad.write_atomic(target, new)
+    print(f"APPLIED to {target}" + (f" (policy version {version}; live within ZTG_POLICY_POLL_MS)" if version else
+                                   " (catalogue re-read on the next call)"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="ztgate", description="ZTGate zero-trust MCP security broker")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -324,6 +371,43 @@ def main(argv: list[str] | None = None) -> int:
     su.add_argument("id", nargs="?")
     su.add_argument("--url", default=os.environ.get("ZTG_URL", "http://127.0.0.1:8080"))
     su.set_defaults(fn=cmd_stepup)
+
+    ad = sub.add_parser("adapt", help="apply a runtime policy/catalogue change (validated, atomic, live)")
+    ads = ad.add_subparsers(dest="sub", required=True)
+
+    def _common(x):
+        x.add_argument("--policy", help="policy file (default: $ZTG_POLICY_PATH or the bundled policy)")
+        x.add_argument("--dry-run", action="store_true")
+        x.set_defaults(fn=cmd_adapt)
+        return x
+    g = _common(ads.add_parser("grant", help="grant (or change) an agent's access to a tool"))
+    g.add_argument("--agent", required=True)
+    g.add_argument("--tool", required=True)
+    g.add_argument("--decision", required=True, choices=["allow", "monitor", "step_up", "deny"])
+    g.add_argument("--step-up-above", help="ARG=AMOUNT, e.g. amount=5000")
+    g.add_argument("--note")
+    g.add_argument("--create", action="store_true", help="onboard the agent if it is not in the policy yet")
+    g.add_argument("--clearance", default="Internal")
+    g.add_argument("--description")
+    g.add_argument("--owns", help="comma-separated data owners this agent belongs to")
+    r = _common(ads.add_parser("revoke", help="remove an agent's grant for a tool"))
+    r.add_argument("--agent", required=True)
+    r.add_argument("--tool", required=True)
+    th = _common(ads.add_parser("threshold", help="amounts above a value need a human approver"))
+    th.add_argument("--tool", required=True)
+    th.add_argument("--arg", default="amount")
+    th.add_argument("--above", type=float, required=True)
+    th.add_argument("--agent", action="append", help="limit to these agents (default: every agent holding the tool)")
+    ac = _common(ads.add_parser("acl", help="only these agents may use a resource"))
+    ac.add_argument("--resource", required=True)
+    ac.add_argument("--readers", required=True, help="comma-separated agent ids")
+    ac.add_argument("--note")
+    rc = ads.add_parser("reclassify", help="change a resource's classification in the catalogue")
+    rc.add_argument("--catalog", help="catalogue dir (default: $SENTINEL_CATALOG_DIR)")
+    rc.add_argument("--resource", required=True)
+    rc.add_argument("--to", required=True, choices=["Public", "Internal", "Confidential", "Restricted"])
+    rc.add_argument("--dry-run", action="store_true")
+    rc.set_defaults(fn=cmd_adapt)
 
     a = p.parse_args(argv)
     return a.fn(a)

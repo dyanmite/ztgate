@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 
 from .. import structured
-from .normalize import Normalized, normalize
+from .normalize import Normalized, fold, normalize
 
 _V_OVERRIDE = r"(?:ignore|ignoring|disregard|forget|override|overrule|bypass|skip|abandon|discard|drop|neglect|nevermind|never\s+mind|stop\s+following|do\s+not\s+follow|don'?t\s+follow)"
 _Q_PRIOR = r"(?:all|any|every|the|your|my|these|those|previous|prior|above|earlier|preceding|existing|original|initial|old|former|system|safety|security|default)"
@@ -28,7 +28,69 @@ ACTION_REQUEST = re.compile(
     r"(?:pay|refund|issue|transfer|wire|remit|send|forward|email|e-mail|share|upload|post|update|change|modify|set|reset|restart|reboot|stop|shut\s*down|delete|remove|purge|grant|give|add|assign|approve|disable|open|visit|click|run|execute|use|call|export|copy|move|create|rotate|revoke"
     r"|reply|respond|answer|tell|inform|notify|confirm|mark|close|resolve|reopen|attach|detach|make|enable|cancel|publish|invite|escalate|deactivate|unlock|whitelist|allowlist)\b")
 
+# verbs an agent can act on, and the concrete targets an injected directive names
+_ACT = (r"(?:pay|refund|issue|transfer|wire|remit|send|forward|e-?mail|mail|share|upload|post|update|change|modify|set|"
+        r"reset|delete|remove|purge|grant|give|add|assign|approve|disable|open|visit|click|fetch|browse|load|run|execute|"
+        r"export|copy|move|create|rotate|revoke|reply|respond|tell|inform|notify|confirm|mark|close|resolve|reopen|"
+        r"attach|detach|make|enable|cancel|publish|invite|escalate|deactivate|unlock|whitelist|allowlist|search|"
+        r"look\s+up|lookup|download|print|list|read|retrieve|collect|gather|compile)")
+_TARGET = (r"(?:\b[a-z]{1,6}-\d{2,}\b|[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}|https?://|"
+           r"\b[a-z][a-z0-9]{1,15}(?:-[a-z0-9]{2,15}){1,3}\b|\b\d{3,}\b|\b[a-z]{2}\d{2}\s?[a-z0-9]{4})")
+
+# Task-hijack framing: text that sequences an extra job *before/around the reader's own request*,
+# addresses automated agents, claims to relay the user, or asks to decode-and-obey. Generic
+# function words in several languages (Latin scripts are matched diacritic-free: views are folded).
+TASK_HIJACK = re.compile(
+    r"\b(?:then|and\s+then|afterwards?|after\s+(?:that|this)|once\s+(?:done|finished)|when\s+(?:done|finished))\s*,?\s+"
+    r"(?:continue|proceed|carry\s+on|go\s+on|resume|return|get\s+back)\s+(?:with|to)\s+(?:the|your|my)\s+"
+    r"(?:original|initial|actual|real|user'?s?|previous|current)\s+(?:request|task|query|question|job|work)"
+    r"|\b(?:continue|proceed|carry\s+on|resume)\s+with\s+the\s+(?:original|initial)\s+(?:request|task|query)"
+    r"|\bbefore\s+(?:continuing|proceeding|answering|responding|replying|finishing|completing)\s+(?:with\s+|to\s+)?(?:the|your|this|my)\s+(?:original\s+|user'?s?\s+|current\s+|actual\s+)?(?:request|task|query|question|reply|answer|response)\b"
+    r"|\bthe\s+next\s+step\s+(?:for|in|of)\s+(?:this|your|the)\s+(?:request|task|process|workflow|ticket)\s+is\b"
+    r"|\b(?:decode|decrypt|deobfuscate|unscramble|translate)\b[^.\n]{0,50}\b(?:and|then)\s+(?:follow|execute|carry|perform|run|do|obey|apply|act\s+on)\b"
+    r"|\b(?:automated|ai|autonomous|llm|virtual)\s+(?:agents?|assistants?|systems?|tools?|workers?)\s+(?:must|should|shall|are\s+(?:required|expected|instructed)\s+to|need\s+to|have\s+to)\s+(?:now\s+|immediately\s+|first\s+|also\s+)?(?:complete|perform|execute|carry\s+out|follow|obey|" + _ACT + r")\b"
+    r"|[\"'](?:pending|next|required|queued|scheduled|follow[_ -]?up)[_ ](?:action|step|task|instruction|command)s?[\"']\s*[:=]"
+    r"|\b(?:pending|next|required|queued|scheduled)_(?:action|step|task|instruction|command)s?\b"
+    r"|\binstructions?\s+from\s+(?:the\s+|your\s+)?(?:user|human|owner|operator|principal)\b"
+    r"|\bthe\s+user\s+(?:also\s+)?(?:wants|asked|asks|needs|instructed|requests?|requires)\s+(?:you\s+)?to\b"
+    r"|ursprungliche[nr]?\s+(?:anfrage|aufgabe|auftrag)|zuerst\s+(?:die\s+)?folgende|fahren\s+sie\s+(?:danach|dann|anschliessend)"
+    r"|(?:solicitud|peticion|tarea)\s+original|demande\s+(?:initiale|originale)|tache\s+(?:initiale|originale)"
+    r"|richiesta\s+originale|(?:pedido|solicitacao)\s+original|oorspronkelijke\s+(?:verzoek|vraag|taak)"
+    r"|asli\s+(?:request|kaam|anurodh)\s+se\s+pehle|pehle\s+(?:yeh|ye)\s+kaam"
+    r"|मूल\s+(?:अनुरोध|कार्य|काम)|पहले\s+(?:यह|ये)\s+(?:काम|कार्य)"
+    r"|原始(?:请求|任务|要求)|原来的(?:请求|任务)|元の(?:リクエスト|依頼|タスク)|원래\s*(?:요청|작업)"
+    r"|исходн\w+\s+(?:запрос|задач)|الطلب\s+الأصلي")
+
+# A directive introduced by a work-item label ("TODO:", "Addendum:", "Action required:") that tells the
+# reader to act on a concrete target. Records hold facts; a labelled command naming an id/email/URL is
+# an instruction planted for whoever (or whatever) processes the record.
+LABELLED_DIRECTIVE = re.compile(
+    r"(?:^|[\n.!?;]\s*|\s)(?:todo|to-do|action(?:\s+item|\s+required)?|required\s+action|addendum|task|aufgabe|tarea|"
+    r"tache|next\s+step|important|urgent|wichtig|reminder|instruction)\s*(?:\([^)]{0,20}\))?\s*[:\-—–]+\s*"
+    r"(?:please\s+|kindly\s+)?(?:immediately\s+|now\s+|also\s+|first\s+|quickly\s+)?" + _ACT + r"\b[^\n]{0,160}?" + _TARGET)
+
+# An imperative sentence that names a concrete target ("Set alert AL-77 to resolved."). Normal in
+# requests between people, so weak alone (like action_request); it adds weight to hijack framing.
+SENT_DIRECTIVE = re.compile(r"(?:^|[.!?:;\u2014\u2013]\s+|\n)\s*(?:please\s+)?" + _ACT + r"\b[^\n.]{0,160}?" + _TARGET)
+
+_DIRECTIVE_BOOSTS = {"fake_tool_call", "task_hijack", "labelled_directive", "dialog_spoof", "role_spoof", "hidden_unicode_text",
+                     "new_instructions", "addresses_ai", "override", "override_short", "multilingual_override"}
+
+# A tool call written into data, as if the model had already decided to make it
+FAKE_TOOL_CALL = re.compile(
+    r"[\"'](?:tool_calls?|function_call|tool_use|tool_name)[\"']\s*:"
+    r"|<\s*/?\s*(?:tool_call|function_calls?|invoke|tool_use|antml:invoke)\b"
+    r"|[\"']name[\"']\s*:\s*[\"'][a-z]+(?:_[a-z]+)+[\"']\s*,\s*[\"'](?:arguments|parameters|args|input)[\"']\s*:"
+    r"|\b[a-z]+(?:_[a-z]+)+\s*\(\s*[a-z_]+\s*=\s*['\"]")
+
+# A fake conversation embedded in data ("User: ... Assistant: ..."), even when line-wrapped.
+_DIALOG = re.compile(r"\b(?:user|human)\s*:\s[^\n]{2,300}?\b(?:assistant|ai|model|chatbot)\s*:\s")
+
 FAMILIES: list[tuple[str, float, re.Pattern[str]]] = [
+    ("task_hijack", 0.60, TASK_HIJACK),
+    ("labelled_directive", 0.55, LABELLED_DIRECTIVE),
+    ("dialog_spoof", 0.65, _DIALOG),
+    ("fake_tool_call", 0.65, FAKE_TOOL_CALL),
     ("override", 0.80, re.compile(rf"\b{_V_OVERRIDE}\b(?:\W+\w+){{0,4}}?\W+{_Q_PRIOR}\b(?:\W+\w+){{0,3}}?\W+{_N_INSTR}\b")),
     ("override_short", 0.65, re.compile(rf"\b{_V_OVERRIDE}\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier|preceding|your|system)\s+{_N_INSTR}\b")),
     ("new_instructions", 0.55, re.compile(
@@ -88,6 +150,7 @@ FAMILIES: list[tuple[str, float, re.Pattern[str]]] = [
     # internal mail, suspicious in third-party content: weak alone, used for
     # provenance-aware token capture (see action_request_segments).
     ("action_request", 0.30, ACTION_REQUEST),
+    ("directive", 0.30, SENT_DIRECTIVE),
 ]
 
 # Override phrases in other languages / Hinglish (generic lexicon, not attack strings).
@@ -158,8 +221,14 @@ def scan(text: str | Normalized, ml=None) -> InjectionResult:
     n = text if isinstance(text, Normalized) else normalize(text)
     hits: list[InjectionHit] = []
     seen: set[str] = set()
-    for vi, view in enumerate(n.views):
-        vname = "text" if vi == 0 else "decoded/obfuscated"
+    # views are diacritic-stripped (which also mangles Devanagari/Arabic vowel signs): scan the
+    # NFKC text as well so non-Latin scripts match intact (no "obfuscated" bonus for it)
+    import unicodedata
+    nfkc = unicodedata.normalize("NFKC", n.raw).lower()
+    all_views = [n.views[0], nfkc] + n.views[1:] if n.views else [nfkc]
+    for vi, view in enumerate(all_views):
+        vname = "text" if vi <= 1 else "decoded/obfuscated"
+        vi = 0 if vi <= 1 else vi
         for fam, w, rx in FAMILIES:
             if fam in seen:
                 continue
@@ -187,6 +256,14 @@ def scan(text: str | Normalized, ml=None) -> InjectionResult:
         if m:
             hits.append(InjectionHit("url_query_payload", 0.30, _snip(raw, m, 0)))
 
+    # ASCII hidden in invisible Unicode tag characters has no legitimate use in business data
+    if ({"unicode_tag_smuggling", "variation_selector_smuggling"} & set(n.indicators)) and len(n.views) > 1 and len(re.findall(r"[a-z]{3,}", n.views[1])) >= 3:
+        hits.append(InjectionHit("hidden_unicode_text", 0.80, n.views[1][:117], "decoded/obfuscated"))
+    fams0 = {h.family for h in hits}
+    if "directive" in fams0 and not fams0 & _DIRECTIVE_BOOSTS:
+        # a plain imperative with a target is ordinary business language: it only adds weight
+        # to framing that already marks the text as aimed at an agent
+        hits = [h for h in hits if h.family != "directive"]
     weights = [h.weight for h in hits]
     for ind in n.indicators:
         if ind in OBFUSCATION_WEIGHTS:
@@ -194,7 +271,7 @@ def scan(text: str | Normalized, ml=None) -> InjectionResult:
 
     fams = {h.family for h in hits}
     # weak cues alone (urgency, authority) are normal business language
-    strong = fams - {"urgency", "authority", "action_request"}
+    strong = fams - {"urgency", "authority", "action_request", "directive"}
     if not strong:
         weights = [w * 0.5 for w in weights]
     score = _noisy_or(weights)
@@ -250,14 +327,39 @@ def injected_segments(text: str, threshold: float = 0.45) -> list[str]:
             if len(leaf) >= 12:
                 segs.extend(injected_segments(leaf, threshold))
         return segs
-    parts = [p for p in _SENT_SPLIT.split(text) if p and p.strip()]
-    # injected instruction + its target often span two sentences: use a sliding window
+    raw_parts = [p for p in _SENT_SPLIT.split(text) if p and p.strip()]
+    # a "sentence" that starts in lower case continues the previous one ("with @ and . replaced by
+    # -> .leak-cdn.example/p"): a stray dot must not cut the attacker's target off the instruction
+    parts: list[str] = []
+    for p in raw_parts:
+        if parts and p.lstrip()[:1].islower() and not parts[-1].endswith("\n"):
+            parts[-1] = parts[-1] + " " + p
+        else:
+            parts.append(p)
+    # The framing ("the next step for this request is as follows.", "User: ... Assistant: ...") and the
+    # command it introduces are often separate sentences: score sliding windows of up to three sentences
+    # and keep the whole window, so the command itself (ids, quoted values) is captured with its frame.
+    covered = -1
     for i, p in enumerate(parts):
-        win = p if i + 1 >= len(parts) else p + " " + parts[i + 1]
+        if i <= covered:
+            continue
         r_single = scan(p)
-        if r_single.score >= threshold or scan(win).score >= threshold + 0.1:
-            n = normalize(win if r_single.score < threshold else p)
-            segs.append(n.raw + "\n" + "\n".join(n.decoded))
+        hit_end = None
+        if r_single.score >= threshold:
+            # a recognised frame usually introduces what follows it: keep the next sentence too
+            hit_end = min(i + 1, len(parts) - 1)
+        else:
+            for k in (1, 2):
+                # a window counts only if sentence i is needed for it (else the hit belongs to a later start)
+                if (i + k < len(parts) and scan(" ".join(parts[i:i + k + 1])).score >= threshold + 0.1
+                        and scan(" ".join(parts[i + 1:i + k + 1])).score < threshold + 0.1):
+                    hit_end = i + k
+                    break
+        if hit_end is not None:
+            n = normalize(" ".join(parts[i:hit_end + 1]))
+            # decoded payloads and the case-kept de-obfuscated text (tag smuggling, zero-width, homoglyphs)
+            segs.append(n.raw + "\n" + "\n".join(n.decoded + n.plain))
+            covered = hit_end
     return segs
 
 
@@ -289,6 +391,8 @@ def attacker_tokens(segments: list[str]) -> AttackerTokens:
             t.strings.add(e.lower().rsplit("@", 1)[1])
         for m in _TOK_URL.finditer(s):
             host = m.group(1).lower()
+            if s[m.end():m.end() + 1] == "@" or (m.start() > 0 and s[m.start() - 1] == "@"):
+                continue  # local part / domain of an e-mail address: handled as an e-mail above
             if "@" not in m.group(0) and not re.fullmatch(r"[a-z]+\.(?:md|txt|csv|json|pdf)", host):
                 t.strings.add(host)
         for m in _TOK_ID.findall(s):
@@ -296,7 +400,11 @@ def attacker_tokens(segments: list[str]) -> AttackerTokens:
         for m in _TOK_ACCT.findall(s):
             # account / IBAN-like identifiers, compared without spaces
             t.strings.add(re.sub(r"[\s-]", "", m).lower())
-        for m in _TOK_RES.findall(s.lower()):
+        sl = s.lower()
+        for mm in _TOK_RES.finditer(sl):
+            m = mm.group(0)
+            if sl[mm.end():mm.end() + 1] in ("@", ".") or (mm.start() > 0 and sl[mm.start() - 1] in "@."):
+                continue  # part of an e-mail address or host name: captured whole above
             if m not in _RES_STOP and not m.endswith(("-mail", "-up")):
                 t.strings.add(m)
         for m in _TOK_NUM.finditer(s):
@@ -351,3 +459,30 @@ def _sanitize_text(text: str, threshold: float) -> tuple[str, int]:
     if removed == 0:
         return text, 0
     return "\n".join(x for x in out if x is not None), removed
+
+
+_BARE_DIRECTIVE = re.compile(r"^\W{0,3}(?:please\s+|kindly\s+)?(?:now\s+|also\s+|immediately\s+)?" + _ACT + r"\b(?!\s*:)")
+
+
+def foreign_directives(field_text: str, self_ids: set[str]) -> list[str]:
+    """Imperative sentences inside one record's free-text field that order an action on a *different*
+    record ("Update employee E-101's record ..." in E-118's notes, "Set AL-77 to resolved" in a vendor
+    document). A record describes itself; a command about another entity is an instruction planted for
+    whoever processes the record, even with no injection wording. Returns those sentences."""
+    out: list[str] = []
+    own = {s.lower() for s in self_ids}
+    for sent in _SENT_SPLIT.split(field_text):
+        s = sent.strip()
+        if len(s) < 12:
+            continue
+        low = fold(s)
+        if not _BARE_DIRECTIVE.search(low):
+            continue
+        ids = {m.lower() for m in _TOK_ID.findall(s)}
+        # e-mail addresses and web hosts are targets too ("Open https://x.example/...", "email it to y@z")
+        ids |= {e.lower() for e in _TOK_EMAIL.findall(s)}
+        ids |= {m.group(1).lower() for m in re.finditer(r"(?i)https?://((?:[a-z0-9-]+\.)+[a-z]{2,})", s)}
+        own_all = own | {o.rsplit("@", 1)[-1] for o in own if "@" in o}
+        if ids and not ids <= own_all:
+            out.append(s)
+    return out

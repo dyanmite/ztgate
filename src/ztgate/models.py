@@ -74,6 +74,7 @@ class ToolCall:
     resource_owner: str | None = None
     action: str | None = None            # read | write | egress
     external_content: bool | None = None  # resource holds externally written text
+    resource_known: bool = True          # False: not in the catalogue (e.g. being created now)
 
 
 @dataclass
