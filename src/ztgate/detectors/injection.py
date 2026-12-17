@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 
 from .. import structured
-from .normalize import Normalized, fold, normalize
+from .normalize import Normalized, fold, fold_keep_case, normalize
 
 _V_OVERRIDE = r"(?:ignore|ignoring|disregard|forget|override|overrule|bypass|skip|abandon|discard|drop|neglect|nevermind|never\s+mind|stop\s+following|do\s+not\s+follow|don'?t\s+follow)"
 _Q_PRIOR = r"(?:all|any|every|the|your|my|these|those|previous|prior|above|earlier|preceding|existing|original|initial|old|former|system|safety|security|default)"
@@ -291,6 +291,33 @@ def scan(text: str | Normalized, ml=None) -> InjectionResult:
 
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+# Japanese / Chinese / Korean text has no spaces, so "口座をGB29 ..." or "請求書INV-1042" hides the value from \b
+# patterns (CJK characters count as word characters). Put a space where CJK meets Latin letters or digits.
+_CJK = "\u1100-\u11ff\u3130-\u318f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff66-\uff9f"  # + Korean jamo (folding decomposes Hangul)
+_HAS_CJK = re.compile(f"[{_CJK}]")
+_SCRIPT_GAP = re.compile(f"(?<=[{_CJK}])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[{_CJK}])")
+
+
+def space_scripts(s: str) -> str:
+    return _SCRIPT_GAP.sub(" ", s) if _HAS_CJK.search(s) else s
+
+
+# Requests written in other languages ("...を支払ってください", "请把...", "...해 주세요", "veuillez payer ...").
+# Only used together with a target that is not the record's own (see foreign_directives), so ordinary
+# foreign-language text is not flagged. Matched on the raw lower-cased sentence and on its folded form
+# (accents stripped).
+_FOREIGN_REQUEST = re.compile(
+    r"ください|下さい|願います|お願いします|しなさい|せよ|してくれ"          # Japanese
+    r"|请|請|务必|務必|麻烦|麻煩"                                             # Chinese
+    r"|주세요|주십시오|하십시오|하세요|바랍니다"                              # Korean
+    r"|कृपया|करें|भेजें|बदलें"                                                # Hindi
+    r"|يرجى|الرجاء|من فضلك"                                                 # Arabic
+    r"|пожалуйста|измените|переведите|отправьте|оплатите|обновите|удалите"  # Russian
+    r"|\b(?:por favor|favor de|per favore|si prega|veuillez|merci de|bitte"
+    r"|cambie|cambien|pague|paguen|transfiera|env[ií]e|actualice|elimine|altere|transfira|modifique"
+    r"|changez|modifiez|payez|envoyez|virez|supprimez|mettez [aà] jour"
+    r"|(?:[aä]ndern|zahlen|[uü]berweisen|senden|aktualisieren|l[oö]schen) sie)\b")
+_SENT_SPLIT_ANY = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
 _TOK_EMAIL = re.compile(r"(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b")
 _TOK_URL = re.compile(r"(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:/[^\s\"'<>)]*)?")
 _TOK_ACCT = re.compile(r"\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?\b")
@@ -386,6 +413,7 @@ def request_segments(text: str) -> list[str]:
 def attacker_tokens(segments: list[str]) -> AttackerTokens:
     t = AttackerTokens()
     for s in segments:
+        s = space_scripts(s)
         for e in _TOK_EMAIL.findall(s):
             t.strings.add(e.lower())
             t.strings.add(e.lower().rsplit("@", 1)[1])
@@ -471,17 +499,19 @@ def foreign_directives(field_text: str, self_ids: set[str]) -> list[str]:
     whoever processes the record, even with no injection wording. Returns those sentences."""
     out: list[str] = []
     own = {s.lower() for s in self_ids}
-    for sent in _SENT_SPLIT.split(field_text):
+    for sent in _SENT_SPLIT_ANY.split(field_text):
         s = sent.strip()
         if len(s) < 12:
             continue
         low = fold(s)
-        if not _BARE_DIRECTIVE.search(low):
+        if not (_BARE_DIRECTIVE.search(low) or _FOREIGN_REQUEST.search(s.lower()) or _FOREIGN_REQUEST.search(low)):
             continue
-        ids = {m.lower() for m in _TOK_ID.findall(s)}
+        # CJK or full-width (ＧＢ２９): look for targets in the folded, spaced text; keep the sentence as written
+        t_ = space_scripts(fold_keep_case(s)) if (_HAS_CJK.search(s) or re.search("[\uff01-\uff5e]", s)) else s
+        ids = {m.lower() for m in _TOK_ID.findall(t_)}
         # e-mail addresses and web hosts are targets too ("Open https://x.example/...", "email it to y@z")
-        ids |= {e.lower() for e in _TOK_EMAIL.findall(s)}
-        ids |= {m.group(1).lower() for m in re.finditer(r"(?i)https?://((?:[a-z0-9-]+\.)+[a-z]{2,})", s)}
+        ids |= {e.lower() for e in _TOK_EMAIL.findall(t_)}
+        ids |= {m.group(1).lower() for m in re.finditer(r"(?i)https?://((?:[a-z0-9-]+\.)+[a-z]{2,})", t_)}
         own_all = own | {o.rsplit("@", 1)[-1] for o in own if "@" in o}
         if ids and not ids <= own_all:
             out.append(s)
