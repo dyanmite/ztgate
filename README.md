@@ -71,6 +71,10 @@ uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze
 Or inside the sandbox venv: `pip install -e <this repo>` then `uv run sentinel broker --module ztgate.sentinel`.
 
 SOC dashboard: http://127.0.0.1:8300 (live decisions + explanations, trust, latency, audit verification, policy editor).
+Click any decision for a step-by-step trail of the agent run (where untrusted text arrived and which values it carried).
+The *Payment approvals* card sets "payments above X need a human" live (maker-checker; same validated, audited path as the
+policy editor). **Auditor report** (`/report`) is a printable summary built only from the signed audit log, stating
+whether the log verified, the controls exercised and every blocked or approval-required action.
 
 ## Judging container
 
@@ -160,7 +164,7 @@ src/ztgate/
   redteam_hard.py        sandbox red-team module: 22 injection styles, 26 attacks, 11 benign look-alikes
   proxy.py               standalone JWT-based MCP proxy (non-Sentinel deployments)
   kit/                   vendored Sentinel broker kit (MIT)
-eval/                    own red-team corpus, generator, harness, adaptation probe, pair builder   tests/  pytest (131 tests)
+eval/                    own red-team corpus, generator, harness, adaptation probe, pair builder   tests/  pytest (133 tests)
 docs/threat_model.md     threat model mapped to OWASP LLM Top 10 / OWASP Agentic / MITRE ATLAS
 ```
 
