@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 
 import uvicorn
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
@@ -114,13 +115,12 @@ def start_dashboard(core, port: int, host: str = "0.0.0.0") -> None:
     async def get_policy() -> Response:
         return Response(Path(core.policy_path).read_text(encoding="utf-8"), media_type="text/yaml")
 
-    @app.put("/admin/policy")
-    async def put_policy(req: Request) -> JSONResponse:
-        text = (await req.body()).decode("utf-8")
+    def _apply_text(text: str, source: str) -> JSONResponse:
+        """Validate, write atomically and hot-swap a policy text (same path for the editor and the controls)."""
         try:
-            snap = compile_policy(text, "dashboard")
+            snap = compile_policy(text, source)
         except Exception as e:  # noqa: BLE001
-            core.system.append("policy_reload_failed", {"error": str(e)[:500], "source": "dashboard"})
+            core.system.append("policy_reload_failed", {"error": str(e)[:500], "source": source})
             return JSONResponse({"ok": False, "error": str(e)}, status_code=422)
         p = Path(core.policy_path)
         tmp = p.with_suffix(p.suffix + ".tmp")
@@ -128,6 +128,69 @@ def start_dashboard(core, port: int, host: str = "0.0.0.0") -> None:
         tmp.replace(p)
         core.policy.swap(snap)
         return JSONResponse({"ok": True, "policy_version": snap.version})
+
+    @app.put("/admin/policy")
+    async def put_policy(req: Request) -> JSONResponse:
+        return _apply_text((await req.body()).decode("utf-8"), "dashboard")
+
+    # ---- bank controls: "payments above X need a human" (maker-checker), applied live
+    PAY_TOOL, PAY_ARG = "create_payment", "amount"
+
+    def _pay_limits(text: str) -> dict:
+        doc = yaml.safe_load(text) or {}
+        out = {}
+        for a, ap in (doc.get("agents") or {}).items():
+            g = ((ap or {}).get("tools") or {}).get(PAY_TOOL)
+            if a == "_default" or g is None:
+                continue
+            out[a] = (g.get("step_up_above") or {}).get(PAY_ARG) if isinstance(g, dict) else None
+        return out
+
+    @app.get("/api/controls")
+    async def get_controls() -> dict:
+        lim = _pay_limits(Path(core.policy_path).read_text(encoding="utf-8"))
+        vals = [v for v in lim.values() if v is not None]
+        return {"payment_limit": min(vals) if vals else None, "agents": sorted(lim)}
+
+    @app.post("/api/controls/payment-limit")
+    async def set_payment_limit(req: Request) -> JSONResponse:
+        from .adapt import AdaptError, current_grant, set_grant, set_threshold
+        body = await req.json()
+        amount = body.get("amount")
+        text = Path(core.policy_path).read_text(encoding="utf-8")
+        try:
+            if amount is None:
+                for a in _pay_limits(text):
+                    g = current_grant(text, a, PAY_TOOL)
+                    if not isinstance(g, dict) or PAY_ARG not in (g.get("step_up_above") or {}):
+                        continue
+                    new = dict(g)
+                    rest = {k: v for k, v in (g.get("step_up_above") or {}).items() if k != PAY_ARG}
+                    if rest:
+                        new["step_up_above"] = rest
+                    else:
+                        new.pop("step_up_above", None)
+                    if str(new.get("note", "")).startswith(f"{PAY_ARG} above"):
+                        new.pop("note", None)
+                    text = set_grant(text, a, PAY_TOOL, new["decision"] if set(new) == {"decision"} else new)
+            else:
+                amount = float(amount)
+                if not 0 < amount < 1e12:
+                    raise AdaptError("amount must be a positive number")
+                text, _ = set_threshold(text, PAY_TOOL, PAY_ARG, amount)
+        except (AdaptError, ValueError, TypeError) as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=422)
+        r = _apply_text(text, "dashboard-controls")
+        if r.status_code == 200:
+            core.system.append("control_changed", {"control": "payment_approval_limit", "amount": amount})
+        return r
+
+    # ---- one-click auditor report (printable; every number read from the signed audit log)
+    @app.get("/report", response_class=HTMLResponse)
+    async def report() -> HTMLResponse:
+        from .report import build_report
+        v = verify_log(core.audit.path)
+        return HTMLResponse(build_report(core.audit.path, v, core.policy.snapshot.version))
 
     def run() -> None:
         uvicorn.run(app, host=host, port=port, log_level="warning", access_log=False)

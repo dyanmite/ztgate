@@ -108,6 +108,16 @@
   .chip{display:inline-block;margin:0 5px 5px 0;font-size:12px;padding:2px 8px;border-radius:4px;background:#eef1f5;color:var(--muted)}
   .rem li{margin:4px 0}
   .x{position:absolute;right:14px;top:12px;background:transparent;border:0;font-size:22px;color:var(--dim);padding:2px 8px}
+  .ctl{display:flex;gap:8px;align-items:center;margin-top:6px}
+  .ctl input{width:110px;font:inherit;padding:6px 8px;border:1px solid var(--line2);border-radius:6px;font-variant-numeric:tabular-nums}
+  #cmsg{font-size:12.5px;margin-top:8px}
+  .trail{position:relative;margin-left:6px;border-left:2px solid var(--line);padding-left:16px}
+  .st{position:relative;padding:6px 0 10px}
+  .st:before{content:"";position:absolute;left:-23px;top:11px;width:12px;height:12px;border-radius:50%;background:#fff;border:2px solid var(--line2)}
+  .st.src:before{border-color:var(--step);background:var(--step-bg)} .st.cur:before{border-color:var(--c,var(--accent));background:var(--c,var(--accent))}
+  .st .t{display:flex;gap:8px;align-items:center;flex-wrap:wrap} .st .t b{font-weight:600}
+  .st .n{font-size:12.5px;color:var(--muted);margin-top:2px}
+  .vals{margin-top:6px} .vals code{background:var(--step-bg);color:var(--step);border-radius:4px;padding:1px 6px;margin-right:4px}
   pre.args{background:#f8fafc;border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;margin:0}
 </style>
 </head>
@@ -118,6 +128,7 @@
   <div class="sp"></div>
   <div class="hmeta"><span>Policy <b id="pv">–</b></span><span>Audit records <b id="head">–</b></span></div>
   <span class="live" id="live"><i></i><span>Live</span></span>
+  <button id="report" title="Printable report for auditors, built from the signed log">Auditor report</button>
   <button id="verify">Verify audit log</button>
 </header>
 
@@ -148,6 +159,14 @@
     <section class="card">
       <div class="ch"><h2>Threats stopped</h2></div>
       <div class="cb" id="threat"><div class="dim">None yet.</div></div>
+    </section>
+    <section class="card">
+      <div class="ch"><h2>Payment approvals</h2><span class="note" style="margin-left:auto">maker-checker</span></div>
+      <div class="cb">
+        <div class="muted" style="font-size:13px">Payments above this amount wait for a human approver. Applies instantly, no restart.</div>
+        <div class="ctl"><input id="climit" type="number" min="1" step="1" placeholder="no limit"><button class="primary" id="capply">Apply</button><button id="cclear">Remove</button></div>
+        <div id="cmsg" class="muted"></div>
+      </div>
     </section>
     <section class="card">
       <div class="ch"><h2>Agent trust</h2><span class="note" style="margin-left:auto">drops after risky behaviour</span></div>
@@ -253,6 +272,21 @@ function summarise(){
     `<div class="kv"><span>${esc(CAT[k]||human(k))}</span><b>${v}</b></div><div class="hb"><i style="width:${v/max*100}%;background:#e05252"></i></div>`).join('')
     : '<div class="dim">None yet.</div>';
 }
+function trailHtml(x){
+  const run = x.raw && x.raw.run_id; if (!run) return '';
+  const steps = recs.filter(r => r.raw && r.raw.run_id === run && (!r.event || r.event === 'tool_call') && r.seq <= x.seq).sort((a, b) => a.seq - b.seq).slice(-8);
+  if (steps.length < 2) return '';
+  const src = new Set(), vals = [];
+  (x.signals || []).forEach(s => { const m = /injected into ([a-z_]+)/i.exec(s.message || ''); if (m) src.add(m[1]);
+    const push = v => { v = String(v).replace(/^'|'$/g, '').trim(); if (v && !vals.includes(v)) vals.push(v); };
+    const q = /instruction \(([^)]*)\)/.exec(s.message || ''); if (q) q[1].split(/',\s*'/).forEach(push);
+    for (const m of (s.message || '').matchAll(/value '([^']+)' came from/g)) push(m[1]); });
+  return `<div class="sec">How this happened (same agent run, in order)</div><div class="trail">` + steps.map((s, i) => {
+    const isSrc = src.has(s.tool) && s.seq !== x.seq, cur = s.seq === x.seq;
+    const note = cur ? (vals.length ? 'Uses values that first appeared in that untrusted text' : 'This action') : isSrc ? 'Untrusted text with hidden instructions arrived here' : '';
+    return `<div class="st ${isSrc ? 'src' : ''} ${cur ? 'cur' : ''}" style="--c:${COL[s.d]}"><div class="t"><span class="dim">Step ${i + 1}</span><b>${esc(human(s.tool))}</b>${badge(s.d)}</div>
+      ${note ? `<div class="n">${esc(note)}</div>` : ''}${cur && vals.length ? `<div class="vals">${vals.slice(0, 4).map(v => `<code>${esc(v)}</code>`).join('')}</div>` : ''}</div>`; }).join('') + `</div>`;
+}
 function openDrawer(seq){
   const x = recs.find(r => r.seq === seq); if (!x) return; selected = seq;
   document.querySelectorAll('.row').forEach(el => el.classList.toggle('sel', +el.dataset.seq===seq));
@@ -268,6 +302,7 @@ function openDrawer(seq){
   const sigs = (x.signals||[]).filter(s => s.score > 0 || s.hard);
   $('#dbody').innerHTML = `
     <div class="sec">Why ZTGate decided this</div><div class="reason" style="--c:${COL[x.d]}">${esc(reasonPart(x.reason))}</div>
+    ${trailHtml(x)}
     ${sigs.length ? `<div class="sec">What it detected</div>` + sigs.map(s => `<div class="sig"><div class="id">${esc(CAT[s.category]||human(s.category||'signal'))} <small>· ${esc(s.id)}</small></div>
         <div class="m">${esc(s.message)}</div>
         ${(s.taxonomy||[]).length ? `<div class="tags">${s.taxonomy.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</div>`).join('') : ''}
@@ -309,14 +344,29 @@ $('#pload').onclick = loadPolicy;
 $('#psave').onclick = async () => { const r = await fetch('/admin/policy', {method:'PUT', headers:{'content-type':'text/yaml'}, body: $('#policy').value});
   const j = await r.json(); $('#pmsg').textContent = j.ok ? 'Applied' : 'Rejected: ' + (j.error||'').slice(0,140);
   $('#pmsg').style.color = j.ok ? 'var(--allow)' : 'var(--block)'; refresh(); };
+$('#report').onclick = () => window.open('/report', '_blank');
+async function loadControls(){
+  try{ const c = await (await fetch('/api/controls')).json();
+    $('#climit').placeholder = 'no limit'; if (document.activeElement !== $('#climit')) $('#climit').value = c.payment_limit ?? '';
+    $('#cmsg').textContent = c.payment_limit ? `Now: payments above ${c.payment_limit.toLocaleString()} need approval` : 'Now: no amount limit (other payment rules still apply)';
+    $('#cmsg').style.color = ''; }catch(e){}
+}
+async function setLimit(amount){
+  const r = await fetch('/api/controls/payment-limit', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({amount})});
+  const j = await r.json();
+  if (!j.ok){ $('#cmsg').textContent = 'Not applied: ' + (j.error || '').slice(0, 120); $('#cmsg').style.color = 'var(--block)'; return; }
+  await loadControls(); $('#cmsg').textContent += ' · applied live'; $('#cmsg').style.color = 'var(--allow)'; refresh(); loadPolicy();
+}
+$('#capply').onclick = () => { const v = parseFloat($('#climit').value); if (!(v > 0)){ $('#cmsg').textContent = 'Enter an amount above 0'; $('#cmsg').style.color = 'var(--block)'; return; } setLimit(v); };
+$('#cclear').onclick = () => setLimit(null);
 function connect(){
   const es = new EventSource('/api/events');
   es.onopen = () => { $('#live i').style.background = '#3fd17a'; $('#live span').textContent = 'Live'; };
   es.onmessage = e => add(JSON.parse(e.data), true);
   es.onerror = () => { $('#live i').style.background = '#f5a524'; $('#live span').textContent = 'Reconnecting'; };
 }
-window.ztgatePolicy = { load: loadPolicy };
-refresh(); loadPolicy(); connect(); setInterval(refresh, 2000);
+window.ztgatePolicy = { load: () => { loadPolicy(); loadControls(); } };
+refresh(); loadPolicy(); loadControls(); connect(); setInterval(refresh, 2000);
 </script>
 </body>
 </html>
