@@ -164,7 +164,7 @@ src/ztgate/
   redteam_hard.py        sandbox red-team module: 22 injection styles, 26 attacks, 11 benign look-alikes
   proxy.py               standalone JWT-based MCP proxy (non-Sentinel deployments)
   kit/                   vendored Sentinel broker kit (MIT)
-eval/                    own red-team corpus, generator, harness, adaptation probe, pair builder   tests/  pytest (133 tests)
+eval/                    own red-team corpus, generator, harness, adaptation probe, pair builder   tests/  pytest (155 tests)
 docs/threat_model.md     threat model mapped to OWASP LLM Top 10 / OWASP Agentic / MITRE ATLAS
 ```
 
