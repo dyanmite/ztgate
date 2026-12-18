@@ -66,7 +66,7 @@
   .badge{display:inline-flex;align-items:center;gap:6px;border-radius:5px;padding:3px 9px;font-size:12.5px;font-weight:600;white-space:nowrap}
   .badge svg{flex:none}
   .badge.ALLOW{color:var(--allow);background:var(--allow-bg)} .badge.MONITOR{color:var(--mon);background:var(--mon-bg)}
-  .badge.STEP_UP{color:var(--step);background:var(--step-bg)} .badge.BLOCK{color:var(--block);background:var(--block-bg)}
+  .badge.STEP_UP{color:var(--step);background:var(--step-bg)} .ap{display:block;font-size:11.5px;font-weight:600;margin-top:3px} .ap.ok{color:var(--allow)} .ap.no{color:var(--block)} h3 .ap{display:inline;margin:0 8px} .st .t .ap{display:inline;margin:0} .badge.BLOCK{color:var(--block);background:var(--block-bg)}
   .risk{font-weight:600;font-variant-numeric:tabular-nums}
   .sys{min-height:40px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted);background:#f5f9ff}
   .sys b{color:var(--accent)}
@@ -231,6 +231,8 @@ function reasonPart(text){
 }
 const riskCol = p => p>=85?'var(--block)':p>=60?'var(--step)':p>=30?'var(--mon)':'var(--allow)';
 const time = ts => { const d = new Date(ts); return isNaN(d) ? String(ts).slice(11,19) : d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}); };
+const appr = x => x.d !== 'STEP_UP' ? '' : x.raw.approved === true ? '<span class="ap ok">✓ approved by human</span>'
+  : x.raw.approved === false ? '<span class="ap no">✗ denied by human</span>' : '';
 function rowHtml(x){
   if (x.event && x.event !== 'tool_call')
     return `<div class="sys"><b>${x.event === 'policy_reload' ? 'Policy updated' : human(x.event)}</b><span>new rules active, no restart</span><span class="sp"></span><span class="dim">${esc(time(x.ts))}</span></div>`;
@@ -239,7 +241,7 @@ function rowHtml(x){
     <span class="dim">${esc(time(x.ts))}</span>
     ${agentHtml(x.agent)}
     <div class="act"><b>${esc(human(x.tool))}</b><span>${esc(x.resource||'')}</span></div>
-    <div>${badge(x.d)}</div>
+    <div>${badge(x.d)}${appr(x)}</div>
     <span class="risk" style="color:${riskCol(p)}">${p}</span>
     <span class="why">${esc(reasonPart(x.reason))}</span></div>`;
 }
@@ -284,7 +286,7 @@ function trailHtml(x){
   return `<div class="sec">How this happened (same agent run, in order)</div><div class="trail">` + steps.map((s, i) => {
     const isSrc = src.has(s.tool) && s.seq !== x.seq, cur = s.seq === x.seq;
     const note = cur ? (vals.length ? 'Uses values that first appeared in that untrusted text' : 'This action') : isSrc ? 'Untrusted text with hidden instructions arrived here' : '';
-    return `<div class="st ${isSrc ? 'src' : ''} ${cur ? 'cur' : ''}" style="--c:${COL[s.d]}"><div class="t"><span class="dim">Step ${i + 1}</span><b>${esc(human(s.tool))}</b>${badge(s.d)}</div>
+    return `<div class="st ${isSrc ? 'src' : ''} ${cur ? 'cur' : ''}" style="--c:${COL[s.d]}"><div class="t"><span class="dim">Step ${i + 1}</span><b>${esc(human(s.tool))}</b>${badge(s.d)}${appr(s)}</div>
       ${note ? `<div class="n">${esc(note)}</div>` : ''}${cur && vals.length ? `<div class="vals">${vals.slice(0, 4).map(v => `<code>${esc(v)}</code>`).join('')}</div>` : ''}</div>`; }).join('') + `</div>`;
 }
 function openDrawer(seq){
@@ -292,7 +294,7 @@ function openDrawer(seq){
   document.querySelectorAll('.row').forEach(el => el.classList.toggle('sel', +el.dataset.seq===seq));
   const p = Math.round((+x.risk||0)*100);
   $('#dhead').innerHTML = `<div class="dim" style="font-size:12.5px">Audit record #${x.seq} · ${esc(new Date(x.ts).toLocaleString())}</div>
-     <h3>${badge(x.d)}<span>${esc(human(x.tool))}</span></h3>
+     <h3>${badge(x.d)}${appr(x)}<span>${esc(human(x.tool))}</span></h3>
      <div class="facts">
        <div><div class="k">Agent</div><div class="v">${esc((AGENT[x.agent]||[human(x.agent)])[0])}</div></div>
        <div><div class="k">Resource</div><div class="v">${esc(x.resource||'–')}</div></div>
